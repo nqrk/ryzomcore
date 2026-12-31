@@ -51,7 +51,7 @@ extern sint64	DT64;		// Diff time with current and last frame in ms.
 extern float	DT;			// Diff time with current and last frame in sec.
 extern TTime	TSend;		// Next Time to send motions.
 extern TTime	DTSend;		// Delta of time to generate the next time to send motions.
-extern double	TimeInSec;	// Time for the current frame in second.
+extern double	TimeInSec;	// Time for the current frame in second. T1 is this time in whole milliseconds.
 extern double	FirstTimeInSec;	// Game local origin time
 
 
@@ -130,6 +130,9 @@ void initClientTime();
 
 // Release interface properties linked to the client time
 void releaseClientTime();
+
+// The current frame starts now (T1 & TimeInSec), after a loading for example
+void resetClientTime();
 
 // This update T0, T1, DT64, DT, TS & TimeInSec
 void updateClientTime();

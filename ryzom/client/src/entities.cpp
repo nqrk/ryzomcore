@@ -1905,7 +1905,7 @@ void CEntityManager::updatePreCamera()
 	if(PACS)
 	{
 		// Time since last Frame
-		double DTEval = ((float)(T1-T0))*0.001f;
+		double DTEval = DT;
 		PACS->evalCollision(DTEval, staticWI);		// Eval the static world.
 		PACS->evalCollision(DTEval, dynamicWI);		// Eval the dynamic world.
 		getDoorManager().getPACSTriggers();			// Copy triggers to be used in update

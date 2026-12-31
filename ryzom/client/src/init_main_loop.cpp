@@ -724,7 +724,7 @@ void initMainLoop()
 		cam2.setTransformMode(UTransform::RotQuat);
 
 		// Initialize the timer.
-		T1 = ryzomGetLocalTime ();
+		resetClientTime();
 
 		// Create the collision manager (Continent has to do some init with it..)
 		CollisionManager = Scene->createVisualCollisionManager();

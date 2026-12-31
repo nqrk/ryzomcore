@@ -1033,7 +1033,7 @@ bool mainLoop()
 	CGraph::init( Driver );
 	CGraph::Display = false;
 
-	T1		= ryzomGetLocalTime (); //(sint64)CGDTime::getTime ();	// \todo GUIGUI : VOIR COMMENT MANAGER LE TEMPS
+	resetClientTime();
 	TSend	= ((T1+DTSend)/DTSend)*DTSend;
 
 	// initialize the structure for the ping.
@@ -2656,7 +2656,7 @@ bool mainLoop()
 				CGraph::init( Driver );
 				CGraph::Display = false;
 
-				T1		= ryzomGetLocalTime();
+				resetClientTime();
 				TSend	= ((T1+DTSend)/DTSend)*DTSend;
 
 				ResetMouseCursor();

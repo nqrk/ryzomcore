@@ -843,7 +843,7 @@ bool CCharacterCL::build(const CEntitySheet *sheet)	// virtual
 	_Gender = (GSGENDER::EGender)_Sheet->Gender;
 
 	// Initialize the internal time.
-	_LastFrameTime = ((double)T1) * 0.001;
+	_LastFrameTime = TimeInSec;
 
 	// Set the skeleton.
 	if(!ClientCfg.Light && !_Sheet->getSkelFilename().empty() && skeleton(_Sheet->getSkelFilename()))
@@ -6584,7 +6584,7 @@ void CCharacterCL::updatePosCombatFloat(double /* frameTimeRemaining */, CEntity
 ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL *target))
 	_OldAutomaton = _CurrentAutomaton;
 	// Compute the Time Step.
-	double frameTimeRemaining = computeTimeStep(((double)currentTimeInMs)*0.001);
+	double frameTimeRemaining = computeTimeStep(TimeInSec);
 	// Update the LodCharacter Animation.
 	if(_LodCharacterAnimEnabled)
 	{
@@ -6963,13 +6963,13 @@ void CCharacterCL::updateAllPostRender()
 //-----------------------------------------------
 // processFrame :
 //-----------------------------------------------
-void CCharacterCL::processFrame(const TTime &currentTimeInMs)
+void CCharacterCL::processFrame(const TTime &/* currentTimeInMs */)
 {
 	// Prepare stages and update information from them.
 	updateStages();
 
 	// Compute the time remaining until frame completely processed.
-	double timeRemaining = computeTimeStep(((double)currentTimeInMs)*0.001);
+	double timeRemaining = computeTimeStep(TimeInSec);
 
 	// Compute the time spent between 2 frames.
 	while(timeRemaining > 0.0)
@@ -7009,7 +7009,7 @@ void CCharacterCL::processFrame(const TTime &currentTimeInMs)
 	}
 
 	// Just to be sure, Last frame time = current time once all is done.
-	_LastFrameTime = ((double)currentTimeInMs)*0.001;
+	_LastFrameTime = TimeInSec;
 }// processFrame //
 
 //-----------------------------------------------

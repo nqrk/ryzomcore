@@ -427,7 +427,7 @@ void CPlayerCL::init3d()
 {
 	createPlayList();
 	// Initialize the internal time.
-	_LastFrameTime = ((double)T1) * 0.001;
+	_LastFrameTime = TimeInSec;
 }// init3d //
 
 

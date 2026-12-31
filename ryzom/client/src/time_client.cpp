@@ -26,6 +26,7 @@
 // INCLUDE //
 /////////////
 // Misc;
+#include <chrono>
 #include "nel/misc/debug.h"
 // client.
 #include "time_client.h"
@@ -303,6 +304,45 @@ void releaseClientTime()
 
 
 //-----------------------------------------------
+// getPreciseLocalTime :
+// ryzomGetLocalTime, and the same time in seconds with the fraction of the millisecond.
+//-----------------------------------------------
+static TTime getPreciseLocalTime(double &timeInSec)
+{
+	typedef std::chrono::steady_clock TClock;
+	static const TClock::time_point s_Origin = TClock::now();
+	// From the precise clock to the local time, in ms
+	static double s_Offset = 0.0;
+
+	// Read the precise clock during a millisecond of the local time.
+	TTime ms;
+	double precise;
+	do
+	{
+		ms = ryzomGetLocalTime();
+		precise = std::chrono::duration<double, std::milli>(TClock::now() - s_Origin).count();
+	}
+	while (ryzomGetLocalTime() != ms);
+
+	// The result is always in this millisecond: the offset is found in the first frames, and follows the local time.
+	const double fraction = precise + s_Offset - (double)ms;
+	if (fraction < 0.0)
+		s_Offset -= fraction;
+	else if (fraction > 0.999)
+		s_Offset -= fraction - 0.999;
+	timeInSec = (precise + s_Offset)*0.001;
+	return ms;
+}
+
+//-----------------------------------------------
+// resetClientTime :
+//-----------------------------------------------
+void resetClientTime()
+{
+	T1 = getPreciseLocalTime(TimeInSec);
+}
+
+//-----------------------------------------------
 // updateClientTime :
 //
 //-----------------------------------------------
@@ -314,20 +354,22 @@ void updateClientTime()
 
 	// Last T0
 	T0        = T1;
+	const double lastTimeInSec = TimeInSec;
 
 	// Constant delta time ?
 	if (ClientCfg.ForceDeltaTime == 0)
 	{
-		T1 = ryzomGetLocalTime();
-		if (T1 <= T0)
+		// At least 1 ms between 2 frames
+		T1 = getPreciseLocalTime(TimeInSec);
+		if (T1 <= T0 || TimeInSec - lastTimeInSec < 0.001)
 		{
 			// This case is known to occurs if the framerate is very fast (e.g. during the
 			// loading stage) or if the machine has got a heavy load (e.g. lots of AGP data)
 			// delaying the timer updates.
 			//nlwarning ("getLocalTime has returned the same time! START");
-			while (T1 <= T0)
+			while (T1 <= T0 || TimeInSec - lastTimeInSec < 0.001)
 			{
-				T1 = ryzomGetLocalTime();
+				T1 = getPreciseLocalTime(TimeInSec);
 				// give up the time slice to let time to other process
 				NLMISC::nlSleep(0);
 			}
@@ -347,6 +389,7 @@ void updateClientTime()
 		{
 			T1 += ClientCfg.ForceDeltaTime;
 		}
+		TimeInSec = T1*0.001;
 	}
 
 	if(T0 == T1)
@@ -355,9 +398,7 @@ void updateClientTime()
 	// Update time variables
 	DT64      = T1-T0;
 	TS        += DT64;
-	DT        = ((float)DT64)*0.001f;
-
-	TimeInSec = T1*0.001;
+	DT        = (float)(TimeInSec - lastTimeInSec);
 
 	// First time ?
 	if (FirstTimeInSec == 0.0)

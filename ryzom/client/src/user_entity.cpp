@@ -354,7 +354,7 @@ bool CUserEntity::build(const CEntitySheet *sheet)	// virtual
 	createPlayList();
 
 	// Initialize the internal time.
-	_LastFrameTime = ((double)T1) * 0.001;
+	_LastFrameTime = TimeInSec;
 
 	// Set the gender in local mode.
 	if(ClientCfg.Local)
@@ -2053,7 +2053,7 @@ void CUserEntity::updatePos(const TTime &t, CEntityCL *target)
 	{
 		// Update position according to the animations.
 		CPlayerCL::updatePos(t, target);
-		_LastFrameTime = t*0.001;
+		_LastFrameTime = TimeInSec;
 		// Set The FPV when indoor.
 		if(forceIndoorFPV())
 			viewMode(FirstPV, false);
@@ -2067,7 +2067,7 @@ void CUserEntity::updatePos(const TTime &t, CEntityCL *target)
 	}*/
 
 	// Compute the Time Step.
-	double frameTimeRemaining = computeTimeStep(((double)t)*0.001);
+	double frameTimeRemaining = computeTimeStep(TimeInSec);
 	// Do not update animation if Client Light
 	if (!ClientCfg.Light)
 	{
@@ -2120,7 +2120,7 @@ void CUserEntity::updatePos(const TTime &t, CEntityCL *target)
 				viewMode(ThirdPV, false);
 	}
 	// Current time is now the entity time too.
-	_LastFrameTime = t*0.001;
+	_LastFrameTime = TimeInSec;
 }// updatePos //
 
 //-----------------------------------------------
