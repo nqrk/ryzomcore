@@ -530,6 +530,9 @@ protected:
 
 	/// Subsidiary Key for the Animation State (emote).
 	TAnimStateId								_SubStateKey;
+	/// Animation of the last attack when the character does not move, and the time of this attack.
+	TAnimStateId								_StandingAtkState;
+	double										_LastAtkTime;
 	/// Pointer on the current Anim Set.
 	std::vector<const CAnimationSet *>			_CurrentAnimSet;
 

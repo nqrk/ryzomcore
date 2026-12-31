@@ -535,6 +535,11 @@ void CUserEntity::updateVisualPropertyBehaviour(const NLMISC::TGameCycle &/* gam
 		};
 		bc.Targets.unpack(vp, 4);
 	}
+	// The first attack of a fight comes with the combat mode, and is read before it. There is no attack animation out of the combat
+	// mode, and the change of mode would stop it: enter the mode first.
+	CCDBNodeLeaf *nodeMode = dynamic_cast<CCDBNodeLeaf *>(_DBEntry->getNode(CLFECOMMON::PROPERTY_MODE));
+	if(bc.Behav.isCombat() && _Mode == MBEHAV::NORMAL && nodeMode && nodeMode->getValue64() == MBEHAV::COMBAT)
+		mode(MBEHAV::COMBAT);
 	applyBehaviour(bc);
 }// updateVisualPropertyBehaviour //
 

@@ -253,6 +253,8 @@ CCharacterCL::CCharacterCL()
 	_AnimOffset.resize(animTypeCount, 0.0);
 	// Subsidiary Key for the Animation State (emote).
 	_SubStateKey = CAnimationStateSheet::UnknownState;
+	_StandingAtkState = CAnimationStateSheet::UnknownState;
+	_LastAtkTime = 0.0;
 	// The character does not accept special "job animation" by default
 	_AnimJobSpecialisation= 0;
 
@@ -3930,6 +3932,16 @@ ADD_METHOD(void CCharacterCL::updateAnimationState())
 		if(_CurrentState->BrkAtDest && dist2Dest() <= ClientCfg.DestThreshold)
 		{
 			_MaxLoop = false;
+			// A player arrives just after the start of an attack, most of the time the first one of a fight: go on with the standing
+			// attack, or nothing is seen of it. In a run the moving one can be over already, it is played at the speed of the feet.
+			const double atkTime = TimeInSec - _LastAtkTime;
+			if(isPlayer() && _Mode == MBEHAV::COMBAT && _CurrentState->Move && _StandingAtkState != CAnimationStateSheet::UnknownState && atkTime < 0.5)
+			{
+				setAnim(_StandingAtkState);
+				animOffset(MOVE, std::min(atkTime, (double)EAM->getAnimationLength(animId(MOVE))));
+				_StandingAtkState = CAnimationStateSheet::UnknownState;
+				return;
+			}
 			setAnim(CAnimationStateSheet::Idle);
 			return;
 		}
@@ -5081,6 +5093,20 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 	CEntityCL *target = EntitiesMngr.entity(targetSlot());
 
 
+	// The first attack of another player comes with the combat mode, but the server gives it the time of the last position, so it
+	// is applied before the mode. There is no attack animation out of the combat mode: enter it now, the mode has nothing left to do.
+	if(isPlayer() && !isUser() && behaviour.isCombat() && _Mode == MBEHAV::NORMAL && _TheoreticalMode == MBEHAV::COMBAT)
+	{
+		if(ClientCfg.UsePACSForAll && _Primitive)
+			_Primitive->setCollisionMask(MaskColPlayer | MaskColNpc | MaskColDoor);	// Collision with player and npc.
+		_Mode       = MBEHAV::COMBAT;
+		_ModeWanted = MBEHAV::COMBAT;
+		computeAutomaton();
+		computeAnimSet();
+		setAnim(CAnimationStateSheet::Idle);
+	}
+
+
 	// ***** Choose Combat Animation to apply
 
 	TAnimStateKey	combatAnimState= CAnimationStateSheet::UnknownState;
@@ -5088,14 +5114,9 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 	// if the behaviour is for combat, compute now the animation to apply
 	if( !behaviour.isMagic() && ( behaviour.isCombat() || behaviour.isCreatureAttack() ) )
 	{
-		// Atk Animation when moving
-		if(_CurrentState && _CurrentState->Move && (_CurrentState->OnAtk != CAnimationStateSheet::UnknownState))
-		{
-			combatAnimState= _CurrentState->OnAtk;
-			isMovingCombatAnimState= true;
-		}
+		isMovingCombatAnimState= _CurrentState && _CurrentState->Move && (_CurrentState->OnAtk != CAnimationStateSheet::UnknownState)
+			&& (isUser() || dist2Dest() > ClientCfg.DestThreshold);
 		// Atk Animation when NOT moving
-		else
 		{
 			// select the combat animation.
 			switch(behaviour.Behaviour)
@@ -5171,6 +5192,11 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 				break;
 			}
 		}
+		_StandingAtkState= combatAnimState;
+		_LastAtkTime= TimeInSec;
+		// Atk Animation when moving
+		if(isMovingCombatAnimState)
+			combatAnimState= _CurrentState->OnAtk;
 	}
 
 
