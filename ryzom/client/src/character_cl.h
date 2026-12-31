@@ -692,6 +692,18 @@ protected:
 	// if 0(default), LCT is fully applied, else this is the ServerTick when the LCT impact decrease
 	NLMISC::TGameCycle							_StartDecreaseLCTImpact;
 
+	/// Tick of the last position received, 0 if none.
+	NLMISC::TGameCycle							_LastPosTick;
+	/// Last position received.
+	NLMISC::CVectorD							_LastPosReceived;
+	/// Speed to be at each position at its time (see updateStageSpeed), < 0 if not used.
+	double										_StageSpeed;
+	/// When the character stands: time to leave for the next position.
+	double										_MoveStartTime;
+	/// Mix of the walk and run animations of another character, and the last frame that used it (see steadyRunMix).
+	double										_RunMix;
+	double										_RunMixTime;
+
 	// this time is the estimated time of the first important stage (excluding the first one)
 	double										_ImportantStepTime;
 
@@ -970,9 +982,15 @@ protected:
 
 	/// Play the time step for the loop and truncate to End Anim if Time Step too big.
 	void playToEndAnim(const double &startTimeOffset, double &length);
+	/// Mix of the walk (0) and run (1) animations, without the small changes of the speed. wanted : the mix for the speed now.
+	double steadyRunMix(double wanted);
 
 	/// Call this method to give a time for each stage, compute distance to destination and some more information.
 	void updateStages();
+	/// Another character goes from one position to the next at their times. 1 = near the user, 0 = far, or never for this character.
+	double stageTimesPart() const;
+	/// Compute _StageSpeed, or make the character wait if it is too early to leave.
+	void updateStageSpeed();
 
 	/**
 	 * Manage Events that could be created by the animation (like sound).

@@ -408,6 +408,12 @@ struct CClientConfig
 	uint			MountStopTime;
 	/// Time (in ms) between two slaps of a rider on a running mount. 0 = never.
 	uint			RiderSlapTime;
+	/// Another character near the user goes to where it must be in this time (in ms): it is at each position received at its time, and
+	/// the speed is smooth. 0 = the average speed until the last position received.
+	uint			MoveFollowTime;
+	/// Time (in ms) for the mix of the walk and run animations of another character to follow a real change of its speed. A small
+	/// change is followed slowly. 0 = the mix follows the speed at once.
+	uint			RunMixTime;
 	/// Time (in ms) for the third person camera to do 95% of a change of the ground height. 0 = follow the ground at once.
 	uint			CameraGroundTime;
 	/// Time (in ms) for the camera to do 95% of a zoom, or to go back after a wall. 0 = zoom with CameraAccel, back at once.

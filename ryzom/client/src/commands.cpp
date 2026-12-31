@@ -1192,10 +1192,12 @@ NLMISC_COMMAND(clientMove, "Tune the movement of the characters and the camera u
 		{ "start",	"RunStartTime",		&ClientCfg.RunStartTime, NULL, 2000, 150, "ms" },
 		{ "mount",	"MountTurnTime",	&ClientCfg.MountTurnTime, NULL, 2000, 600, "ms" },
 		{ "stop",	"MountStopTime",	&ClientCfg.MountStopTime, NULL, 2000, 200, "ms" },
+		{ "mix",		"RunMixTime",		&ClientCfg.RunMixTime, NULL, 2000, 200, "ms" },
 		{ "slap",	"RiderSlapTime",	&ClientCfg.RiderSlapTime, NULL, 60000, 8000, "ms" },
 		{ "ground",	"CameraGroundTime",	&ClientCfg.CameraGroundTime, NULL, 2000, 150, "ms" },
 		{ "zoom",	"CameraZoomTime",	&ClientCfg.CameraZoomTime, NULL, 2000, 300, "ms" },
 		{ "recenter",	"CameraRecenterTime",	&ClientCfg.CameraRecenterTime, NULL, 2000, 250, "ms" },
+		{ "follow",	"MoveFollowTime",	&ClientCfg.MoveFollowTime, NULL, 1000, 100, "ms" },
 	};
 	const uint nbSettings = sizeof(settings)/sizeof(settings[0]);
 

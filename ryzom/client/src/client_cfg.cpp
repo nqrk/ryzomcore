@@ -487,6 +487,8 @@ CClientConfig::CClientConfig()
 	CameraGroundTime		= 150;					// ms
 	CameraZoomTime			= 300;					// ms
 	CameraRecenterTime		= 250;					// ms
+	MoveFollowTime			= 100;					// ms
+	RunMixTime				= 200;					// ms
 	DestThreshold			= 0.01;					// Destination Threshold
 	PositionLimiterRadius	= 0.1;
 	SignificantDist			= 0.0001;				// Significant Distance
@@ -1237,10 +1239,14 @@ void CClientConfig::setValues()
 	READ_INT_DEV(RunStartTime)
 	// MountTurnTime (only a development build can change it: it is the same for all the players)
 	READ_INT_DEV(MountTurnTime)
+	// RunMixTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(RunMixTime)
 	// MountStopTime (only a development build can change it: it is the same for all the players)
 	READ_INT_DEV(MountStopTime)
 	// RiderSlapTime (only a development build can change it: it is the same for all the players)
 	READ_INT_DEV(RiderSlapTime)
+	// MoveFollowTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(MoveFollowTime)
 	// CameraGroundTime
 	READ_INT_FV(CameraGroundTime)
 	// CameraZoomTime

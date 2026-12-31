@@ -302,6 +302,8 @@ CCharacterCL::CCharacterCL()
 	_DisplayLocal = false;
 	_OldRotLocal = false;
 	_RiderStride = 0.0;
+	_RunMix = 0.0;
+	_RunMixTime = -1.0;
 	_RiderRunning = false;
 	_RiderSlap = false;
 	_RiderLastSlap = 0;
@@ -309,7 +311,11 @@ CCharacterCL::CCharacterCL()
 	_ControlledSpeed = -1.0;
 	_LastRunTime = -1.0;
 	_LastAnimPosZ = 0.f;
+	_LastPosReceived = CVectorD::Null;
+	_StageSpeed = -1.0;
+	_MoveStartTime = 0.0;
 	_OldAnimPosZ = 0.f;
+	_LastPosTick = 0;
 
 	// Scale for the skeleton according to the gabarit. Default : 1
 	_CustomScalePos = 1.f;
@@ -1215,6 +1221,20 @@ void CCharacterCL::updateVisualPropertyPos(const NLMISC::TGameCycle &gameCycle, 
 	{
 		// Adjust the Predicted Interval to fix some "bug" into the Prediction Algo.
 		NLMISC::TGameCycle adjustedPI = adjustPI(x, y, z, pI);
+		const CVectorD position(x, y, z);
+		if(!isPlayer() && _LastPosTick != 0 && position == _LastPosReceived && stageTimesPart() > 0.0)
+		{
+			// The server sends the position of a creature each tick, sometimes before its move: the same one again, then a step
+			// twice as long. It did not stop, so the position is not used. After 3 ticks it really stands there.
+			if((sint32)(gameCycle - _LastPosTick) <= 3)
+				return;
+			_LastPosTick = gameCycle;
+		}
+		else if(_LastPosTick == 0 || (sint32)(gameCycle - _LastPosTick) > 0)
+		{
+			_LastPosTick = gameCycle;
+			_LastPosReceived = position;
+		}
 		// Add Stage.
 		_Stages.addStage(gameCycle, PROPERTY_POSX, prop, adjustedPI);
 		_Stages.addStage(gameCycle, PROPERTY_POSY, nodeY->getValue64());
@@ -2119,6 +2139,9 @@ double CCharacterCL::computeSpeed()
 	// position goes from 1 to 0.9 sec during a tick, so the speed computed with it is up to 11% too high.
 	else if(_ControlledSpeed >= 0.001 && !_IsThereAMode && _Mode != MBEHAV::COMBAT_FLOAT)
 		spd = std::min(_ControlledSpeed, 1000.0);
+	// Another character: at each position at its time, not the average until the last one.
+	else if(_StageSpeed >= 0.0)
+		spd = std::min(_StageSpeed, 1000.0);
 	else if(t < 0.0001)	// We should already be at destination.
 		spd = 1000.0;//-1.0;
 	else
@@ -5812,6 +5835,37 @@ void CCharacterCL::applyAllStagesToFirstPos()
 
 
 //-----------------------------------------------
+// steadyRunMix :
+// The speed of another character changes with each position. When it is near the one of the run animation, the body would go up
+// and down between walk and run all the time. A small difference is followed slowly, a real change of speed in RunMixTime.
+// The mix goes from 0 (walk animation) to 1 (run animation of this character), so it is the same for all sizes and speeds.
+//-----------------------------------------------
+double CCharacterCL::steadyRunMix(double wanted)
+{
+	// Once per frame
+	if(_RunMixTime == TimeInSec)
+		return _RunMix;
+	const bool newMove = _RunMixTime < 0.0 || TimeInSec - _RunMixTime > (double)DT + 0.001;
+	_RunMixTime = TimeInSec;
+	if(newMove || ClientCfg.RunMixTime == 0)
+	{
+		_RunMix = wanted;
+		return _RunMix;
+	}
+	// 95% of the difference in 3 s, and in RunMixTime for the part over the small difference.
+	const double smallDiff = 0.25;
+	double diff = (_RunMix - wanted)*exp(-(double)DT);
+	const double over = fabs(diff) - smallDiff;
+	if(over > 0.0)
+	{
+		const double kept = smallDiff + over*exp(-3.0*DT*1000.0/(double)ClientCfg.RunMixTime);
+		diff = diff > 0.0 ? kept : -kept;
+	}
+	_RunMix = std::min(std::max(wanted + diff, 0.0), 1.0);
+	return _RunMix;
+}// steadyRunMix //
+
+//-----------------------------------------------
 // playToEndAnim :
 // Play the time step for the loop and truncate to End Anim if Time Step too big.
 //-----------------------------------------------
@@ -5830,6 +5884,33 @@ ADD_METHOD(void CCharacterCL::playToEndAnim(const double &startTimeOffset, doubl
 			double startTimeOffRun = animOffset(MOVE_BLEND_OUT);
 			double animWalkLength = EAM->getAnimationLength(animWalkId);
 			double animRunLength  = EAM->getAnimationLength(animRunId);
+			// Another character: the mix does not follow each change of the speed (see steadyRunMix), so the animations are played
+			// at the rate that covers the distance: no sliding feet.
+			const double walkDist = animWalkSpeed*animWalkLength;
+			const double runDist = animRunSpeed*animRunLength;
+			if(ClientCfg.RunMixTime != 0 && !isUser() && !isMovedByUser() && walkDist > 0.0 && runDist > 0.0)
+			{
+				double wantedMix = speed() >= animRunSpeed ? 1.0 : 0.0;
+				if(speed() > animWalkSpeed && speed() < animRunSpeed)
+					wantedMix = (speed()-animWalkSpeed)/(animRunSpeed-animWalkSpeed);
+				runFactor(steadyRunMix(wantedMix));
+				// Both animations are at the same part of their step.
+				const double stepRate = speed()/((1.0-runFactor())*walkDist + runFactor()*runDist);
+				const double lastPart = animOffset(MOVE)/animWalkLength;
+				const double part = lastPart + stepRate*length;
+				if(part > 1.0)
+				{
+					animOffset(MOVE,           animWalkLength);
+					animOffset(MOVE_BLEND_OUT, animRunLength);
+					length = std::max((1.0-lastPart)/stepRate, 0.0);
+				}
+				else
+				{
+					animOffset(MOVE,           animWalkLength*part);
+					animOffset(MOVE_BLEND_OUT, animRunLength*part);
+				}
+				return;
+			}
 			// Current Speed <= Walk Speed, so use the walk animation only.
 			if(speed() <= animWalkSpeed)
 			{
@@ -5909,6 +5990,139 @@ ADD_METHOD(void CCharacterCL::playToEndAnim(const double &startTimeOffset, doubl
 	else
 		animOffset(MOVE, animTimeOffMove);
 }// playToEndAnim //
+
+//-----------------------------------------------
+// stageTimesPart :
+// The server sends fewer positions for a far character: from about 60 m the next one can come after the time it is needed, and the
+// character would stop and go again at each position. The change is slow, or the character would catch up its delay at once.
+//-----------------------------------------------
+double CCharacterCL::stageTimesPart() const
+{
+	const double nearDist = 30.0;
+	const double farDist = 50.0;
+	// The user, his mount and the riders do not follow positions.
+	if(ClientCfg.MoveFollowTime == 0 || _Mode == MBEHAV::COMBAT_FLOAT || isUser() || isMovedByUser() || (isPlayer() && isRiding()))
+		return 0.0;
+	CVectorD toUser = pos() - UserEntity->pos();
+	toUser.z = 0.0;
+	return std::min(std::max((farDist - toUser.norm())/(farDist - nearDist), 0.0), 1.0);
+}// stageTimesPart //
+
+//-----------------------------------------------
+// updateStageSpeed :
+// Each position has a time. The average speed until the last one mixes a stop, a start and a run: the character is seen walking
+// slowly instead. Here it goes to where it must be in MoveFollowTime: it is at each position at its time, and the speed is still
+// smooth. Called by updateStages, that computed the first position.
+//-----------------------------------------------
+void CCharacterCL::updateStageSpeed()
+{
+	_StageSpeed = -1.0;
+	const double part = stageTimesPart();
+	if(part <= 0.0 || _FirstTime == INVALID_TIME || dist2FirstPos() <= 0.0)
+		return;
+
+	const double now = _LastFrameTime;
+	const double followTime = (double)ClientCfg.MoveFollowTime*0.001;
+	const double horizon = now + followTime;
+
+	// Follow the positions until a mode: the total distance, and the distance at the horizon.
+	uint nbPos = 0;
+	double total = 0.0;
+	double distHorizon = -1.0;
+	double lastTime = 0.0;
+	double nextSpeed = 0.0;
+	CVectorD lastPos = pos();
+	lastPos.z = 0.0;
+	for(CStageSet::TStageSet::const_iterator it = _Stages._StageSet.begin(); it != _Stages._StageSet.end(); ++it)
+	{
+		const CStage &stage = (*it).second;
+		CVectorD stagePos;
+		if(stage.getPos(stagePos))
+		{
+			stagePos.z = 0.0;
+			const double dist = (stagePos - lastPos).norm();
+			const double time = stage.time();
+			if(nbPos > 0 && time > lastTime)
+			{
+				if(nbPos == 1)
+					nextSpeed = dist/(time - lastTime);
+				if(distHorizon < 0.0 && horizon > lastTime && horizon <= time)
+					distHorizon = total + dist*(horizon - lastTime)/(time - lastTime);
+			}
+			total += dist;
+			lastTime = time;
+			lastPos = stagePos;
+			++nbPos;
+		}
+		if(stage.isPresent(CLFECOMMON::PROPERTY_MODE))
+			break;
+	}
+	if(nbPos == 0)
+		return;
+
+	const double firstDist = dist2FirstPos();
+	// Length of the way between the last position and the first one to come. The last one can be unknown, or from before a teleport.
+	double length = firstDist;
+	double lengthTime = now;
+	if(_OldPosTime != INVALID_TIME)
+	{
+		const double fromOldPos = CVectorD(_FirstPos.x-_OldPos.x, _FirstPos.y-_OldPos.y, 0.0).norm();
+		if(fromOldPos <= firstDist + 2.0)
+		{
+			length = fromOldPos;
+			lengthTime = _OldPosTime;
+		}
+	}
+
+	const bool standing = speed() <= 0.0;
+	// The character stood for a while: it leaves in time to do this way at the speed it has after it.
+	if(standing)
+		_MoveStartTime = _FirstTime - (nextSpeed > 0.5 ? std::min(length/nextSpeed, 1.0) : 0.2);
+
+	double spd;
+	if(horizon >= lastTime)
+	{
+		// The last position: be there at its time. If it came too late, catch up without a jump.
+		const double remaining = lastTime - now;
+		if(remaining >= followTime)
+			spd = total/remaining;
+		else
+		{
+			spd = std::max(total/followTime, speed());
+			if(remaining > 0.0)
+				spd = std::min(spd, total/remaining);
+		}
+	}
+	else if(horizon <= _FirstTime)
+	{
+		const double startTime = std::max(lengthTime, _MoveStartTime);
+		const double left = _FirstTime > startTime ? (_FirstTime - horizon)/(_FirstTime - startTime) : 0.0;
+		spd = (firstDist - length*std::min(std::max(left, 0.0), 1.0))/followTime;
+	}
+	else
+		spd = distHorizon/followTime;
+
+	// Far away: a part of the average speed until the last position (see computeSpeed).
+	if(part < 1.0)
+	{
+		const double remaining = _DestTime - now;
+		if(remaining >= 0.0001)
+			spd = std::max(spd, 0.0)*part + dist2Dest()/remaining*(1.0 - part);
+	}
+
+	if(spd <= 0.0 && standing)
+	{
+		// Too early: the positions stay in the stages, but there is no destination yet.
+		_FirstPos = INVALID_POS;
+		_FirstTime = INVALID_TIME;
+		dist2FirstPos(0.0);
+		_DestPos = INVALID_POS;
+		_DestTime = INVALID_TIME;
+		dist2Dest(0.0);
+		return;
+	}
+	_StageSpeed = std::max(spd, 0.001);
+}// updateStageSpeed //
 
 //-----------------------------------------------
 // updateStages :
@@ -5996,6 +6210,12 @@ void CCharacterCL::updateStages()
 			if((distToFirst   < ClientCfg.DestThreshold)
 			|| (distToLimiter <=  ClientCfg.PositionLimiterRadius))
 			{
+				// It is reached: the way to the next position starts there (see updateStageSpeed). A new stage has no time yet.
+				if(stage.time() > 0.0)
+				{
+					_OldPos = posInStage;
+					_OldPosTime = stage.time();
+				}
 				// The FIRST POSITION is the SAME as the CURRENT entity POSITION -> REMOVE POSITION in the stage
 				stage.removeProperty(CLFECOMMON::PROPERTY_POSX);
 				stage.removeProperty(CLFECOMMON::PROPERTY_POSY);
@@ -6166,6 +6386,7 @@ void CCharacterCL::updateStages()
 		}
 	}
 
+	updateStageSpeed();
 }// updateStages //
 
 //-----------------------------------------------
@@ -6847,7 +7068,14 @@ double CCharacterCL::getTheMove(double loopTimeStep, double oldMovingTimeOffset,
 	if(animIndex(channel) == CAnimation::UnknownAnim)
 	{
 		double offsetT = _DestTime - _LastFrameTime;
-		if(offsetT <= 0.0)
+		if(_StageSpeed >= 0.0)
+		{
+			move = speed() * loopTimeStep;
+			// The move must be significant.
+			if((move>0.0) && (move<ClientCfg.SignificantDist))
+				move = ClientCfg.SignificantDist;
+		}
+		else if(offsetT <= 0.0)
 		{
 			// \todo GUIGUI : in this case, 'loopTimeStep' should not decrease so FIX IT.
 			move = dist2Dest();
@@ -7136,7 +7364,8 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		}
 		else
 		{
-			CHECK(posInStage==false && dist2Dest()<=0.0);
+			// A position can wait for its time (see updateStageSpeed).
+			CHECK((posInStage==false || stageTimesPart() > 0.0) && dist2Dest()<=0.0);
 		}
 
 		// If there is no position in the next stage and the stage should be done already.
