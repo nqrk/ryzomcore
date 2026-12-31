@@ -162,6 +162,7 @@ void CEntityAnimationManager::release()
 	{
 		Driver->deleteAnimationSet(_AnimationSet);
 		_AnimationSet = nullptr;
+		_UpperBodyMask = NL3D::UAnimationSet::NotFound;
 	}
 
 	// owned by CSheetManager
@@ -220,6 +221,9 @@ void CEntityAnimationManager::load(NLMISC::IProgressCallback &/* progress */, bo
 	_AnimationSetRotCache.resize (0, nullptr);
 	if(_AnimationSet)
 	{
+		_UpperBodyMask = _AnimationSet->addSkeletonWeight("max_top.swt", "max_top");
+		if(_UpperBodyMask == NL3D::UAnimationSet::NotFound)
+			nlwarning("EAM:load: 'max_top.swt' is missing, the attacks while moving use the whole body.");
 		_AnimationSet->build();
 
 		// Build animation set cache

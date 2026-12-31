@@ -774,7 +774,7 @@ protected:
 	  * list of targets if given by the behaviour context
 	  * (where projectiles & impact fx are reated)
 	  */
-	void performCurrentAttackEnd(const CBehaviourContext &bc, bool directOffensifSpell, std::vector<double> &targetHitDates, TAnimStateKey animForCombat);
+	void performCurrentAttackEnd(const CBehaviourContext &bc, bool directOffensifSpell, std::vector<double> &targetHitDates, TAnimStateKey animForCombat, double swingImpact = -1.0);
 
 	// update current attack from the current behaviour (this update the "_Attack" field)
 	void updateCurrentAttack();
@@ -926,7 +926,7 @@ protected:
 		float	Share;
 	};
 	/// The fading animations use the slots of the playlist after the ones of TAnimationType (8 slots in CChannelMixer).
-	enum { MaxFadingAnims = 5 };
+	enum { MaxFadingAnims = 3 };
 	/// All the animations displayed now become the ones to fade out, also in the middle of a blend.
 	void interruptBlend(const std::vector<CFadingAnim> &lastMoves);
 	/// Set the weights of the animations to fade out in the playlist.
@@ -1021,6 +1021,50 @@ protected:
 	double dist2Dest() const;
 	/// Set the Entity Current Speed.
 	void   speed(double s);
+	/// Attack played by the upper body only, over the move of the legs. It has its own time: the move does not change it.
+	struct CSwing
+	{
+		/// UPlayList::empty if there is none.
+		uint					Id;
+		NLSOUND::TSoundAnimId	SoundId;
+		double					Offset;
+		/// From 0 (only the move) to 1 (only the swing)
+		float					Weight;
+		/// Time of the impact in the animation.
+		double					Impact;
+		/// Are the steps of the move in its sounds ?
+		bool					Steps;
+	};
+	/// The current swing, and the one before while the current one starts. They use the last 2 slots of the playlist.
+	enum { NbSwings = 2, SwingSlot = animTypeCount + MaxFadingAnims };
+	/// Can this character attack with the upper body only ?
+	bool canSwing() const;
+	/// Is the character moving to its side ?
+	bool isMovingToSide() const;
+	/// Is there a swing of the upper body ?
+	bool isSwinging() const;
+	/// Can the upper body alone play this animation, from this time to the end ? Not if the hips turn too far.
+	bool isSwingAnim(uint id, double offset) const;
+	/// Choose an animation of this state for the upper body. nullptr if there is none, or if another one than the last is wanted.
+	/// \param made4Move : the attack is made for a move, its hips do not turn.
+	const CAnimation *chooseSwing(TAnimStateKey state, bool made4Move, bool another) const;
+	/// Start a swing of the upper body, for this attack. False if there is no animation for it.
+	bool startSwing(TAnimStateKey state);
+	/// The faster the character, the later in the attack its swing starts: it must strike near the target. Return the time left to the impact.
+	double skipSwingStart();
+	/// The upper body goes on alone with the current attack of the whole body. False if there is no animation for it.
+	bool continueAsSwing();
+	/// Advance the swings.
+	void updateSwings(double timeStep);
+	/// Set the swings in the playlist.
+	void displaySwings();
+	/// Stop the swings at once.
+	void clearSwings();
+	/// Trails and FXs of the items for the current attack.
+	void startAttackFXs();
+	/// Play the sounds of an animation between 2 times.
+	void playAnimSounds(NLSOUND::TSoundAnimId soundId, double startTime, double stopTime);
+
 	/// Set the Factor between Walk & Run
 	void   runFactor(double factor);
 	/// Get the Factor between Walk & Run
@@ -1061,6 +1105,10 @@ private:
 	std::vector<bool>							_AnimReversed;
 	/// Animations to fade out, more than the ACTION one (see interruptBlend).
 	std::vector<CFadingAnim>					_FadingAnims;
+	/// Attacks of the upper body (see CSwing).
+	CSwing										_Swings[NbSwings];
+	/// Animation of the last swing, to play another one after it.
+	uint										_LastSwingId;
 	/// Part of blendOutWeight() for the ACTION animation.
 	float										_ActionShare;
 	// Animation 'Offset' for each channel.

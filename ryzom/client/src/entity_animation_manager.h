@@ -107,6 +107,9 @@ private:
 	/// The Animation Set with all character animations.
 	NL3D::UAnimationSet								*_AnimationSet;
 
+	/// Mask of the upper body in the Animation Set.
+	uint											_UpperBodyMask = NL3D::UAnimationSet::NotFound;
+
 	/// list of animation set.
 	TAnimSet										_AnimSet;
 
@@ -311,6 +314,9 @@ public :
 	 * \return UAnimationSet * : a pointer on the animation set or 0 if there is not animation set.
 	 */
 	NL3D::UAnimationSet * getAnimationSet() {return _AnimationSet;}
+
+	/// Mask of the upper body for a playlist (UPlayList::setSkeletonWeight). UAnimationSet::NotFound if there is none.
+	uint upperBodyMask() const {return _UpperBodyMask;}
 
 	/**
 	 * Create a playlist.

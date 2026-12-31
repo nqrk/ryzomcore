@@ -247,6 +247,8 @@ CCharacterCL::CCharacterCL()
 	_AnimIndex.resize(animTypeCount, CAnimation::UnknownAnim);
 	// ID of the current sound animation for each slot.
 	_SoundId.resize(animTypeCount, -1);
+	_LastSwingId = UPlayList::empty;
+	clearSwings();
 	// ID of the current animation state for each slot.
 	_AnimState.resize(animTypeCount, CAnimationStateSheet::Idle);
 	// Time offest in the current animation for each slot.
@@ -774,6 +776,7 @@ void CCharacterCL::computeSomeBoneId()
 //-----------------------------------------------
 void CCharacterCL::createPlayList()
 {
+	clearSwings();
 	// Release the old animation playlist.
 	if(_PlayList)
 	{
@@ -2567,6 +2570,10 @@ double CCharacterCL::computeSpeedFactor(double speedToDest)
 					// We should be arrived so speed is maximum.
 					else
 						speedFactor = 1000.0;
+					// An attack of the whole body (creature, NPC, ranged weapon) keeps about its own speed: in a run it was over at once.
+					// The move does not come from it (see getTheMove).
+					if(_CurrentState->Attack)
+						clamp(speedFactor, 0.8, 1.2);
 				}
 				// The current animation is a rotation so adjust the rotation speed according to the angle.
 				if(_CurrentState->Rotation && _RotationFactor > 0.0)
@@ -2666,6 +2673,257 @@ double CCharacterCL::computeSpeedFactor(double speedToDest)
 	// Return the speed factor.
 	return speedFactor;
 }// computeSpeedFactor //
+
+//-----------------------------------------------
+// canSwing :
+//-----------------------------------------------
+bool CCharacterCL::canSwing() const
+{
+	if(_PlayList == nullptr || EAM->upperBodyMask() == UAnimationSet::NotFound)
+		return false;
+	if(!isUser() && !isPlayer())
+		return false;
+	if((_Mode != MBEHAV::COMBAT && _Mode != MBEHAV::NORMAL) || isRiding() || isDead())
+		return false;
+	return !isUser() || !UserControls.isInternalView();
+}// canSwing //
+
+//-----------------------------------------------
+// isMovingToSide :
+// The hips are turned to the side in this move, and the upper body with them: a swing would hit beside the target.
+// Same limits as the choice of the animation (see onMove).
+//-----------------------------------------------
+bool CCharacterCL::isMovingToSide() const
+{
+	if(animState(MOVE) == CAnimationStateSheet::StrafeLeft || animState(MOVE) == CAnimationStateSheet::StrafeRight)
+		return true;
+	// During an attack of the whole body
+	if(dist2Dest() <= ClientCfg.DestThreshold)
+		return false;
+	CVectorD dirToFirstPos = _FirstPos - pos();
+	dirToFirstPos.z = 0.0;
+	if(dirToFirstPos == CVectorD::Null)
+		return false;
+	const double angle = fabs(moveAngle(computeShortestAngle(atan2(front().y, front().x), atan2(dirToFirstPos.y, dirToFirstPos.x))));
+	return angle > Pi/3.0 && angle < 2.0*Pi/3.0;
+}// isMovingToSide //
+
+//-----------------------------------------------
+// isSwinging :
+//-----------------------------------------------
+bool CCharacterCL::isSwinging() const
+{
+	return _Swings[0].Id != UPlayList::empty;
+}// isSwinging //
+
+//-----------------------------------------------
+// isSwingAnim :
+// The legs do not turn the hips as the attack does: too far, the upper body would hit in another direction.
+// The root of the animations points to the right when the character is straight.
+//-----------------------------------------------
+bool CCharacterCL::isSwingAnim(uint id, double offset) const
+{
+	const double maxTurn = 45.0*Pi/180.0;
+	const double length = EAM->getAnimationLength(id);
+	const uint nbSteps = 24;
+	for(uint i=0; i<=nbSteps; ++i)
+	{
+		CQuat rot;
+		if(!EAM->interpolate(id, offset + (length-offset)*i/nbSteps, rot))
+			return true;
+		const double yaw = 2.0*atan2(rot.z, rot.w) + Pi/2.0;
+		if(fabs(atan2(sin(yaw), cos(yaw))) > maxTurn)
+			return false;
+	}
+	return true;
+}// isSwingAnim //
+
+//-----------------------------------------------
+// chooseSwing :
+//-----------------------------------------------
+const CAnimation *CCharacterCL::chooseSwing(TAnimStateKey state, bool made4Move, bool another) const
+{
+	const CAnimationState *animationState = _CurrentAnimSet[MOVE] ? _CurrentAnimSet[MOVE]->getAnimationState(state) : nullptr;
+	if(animationState == nullptr || animationState->getNumAnimation() == 0)
+		return nullptr;
+	for(uint i=0; i<8; ++i)
+	{
+		const CAnimation *anim = animationState->getAnimation(animationState->chooseAnim(_AnimJobSpecialisation, people(), getGender()));
+		if(anim != nullptr && (!another || anim->id() != _LastSwingId) && EAM->getAnimationLength(anim->id()) > 0.0
+			&& (made4Move || isSwingAnim(anim->id(), 0.0)))
+			return anim;
+	}
+	return nullptr;
+}// chooseSwing //
+
+//-----------------------------------------------
+// startSwing :
+// The attack made to stand if the upper body can do it alone, else one made for a move. Not the last one again if there is another.
+//-----------------------------------------------
+bool CCharacterCL::startSwing(TAnimStateKey state)
+{
+	const TAnimStateKey states[] = { state, CAnimationStateSheet::getAnimationStateId("run atk"), CAnimationStateSheet::getAnimationStateId("walk atk") };
+	const uint nbStates = sizeof(states)/sizeof(states[0]);
+	const CAnimation *anim = nullptr;
+	bool steps = false;
+	TAnimStateKey animState = state;
+	for(uint i=0; i<2*nbStates && anim == nullptr; ++i)
+	{
+		steps = i%nbStates != 0;
+		animState = states[i%nbStates];
+		anim = chooseSwing(animState, steps, i < nbStates);
+	}
+	if(anim == nullptr)
+		return false;
+
+	// The last one stays under the new one until it is hidden.
+	_Swings[1] = _Swings[0];
+	_Swings[0].Id = anim->id();
+	_Swings[0].SoundId = anim->soundId();
+	_Swings[0].Offset = 0.0;
+	_Swings[0].Weight = 0.f;
+	_Swings[0].Steps = steps;
+	_Swings[0].Impact = std::min((double)_CurrentAnimSet[MOVE]->getAnimationState(animState)->getMeleeImpactDelay(), (double)EAM->getAnimationLength(anim->id()));
+	_LastSwingId = anim->id();
+	return true;
+}// startSwing //
+
+//-----------------------------------------------
+// skipSwingStart :
+// The hit comes when the target is in range. After the whole start of the attack, a character that runs past it would strike 3 m too far.
+//-----------------------------------------------
+double CCharacterCL::skipSwingStart()
+{
+	const double maxDist = 0.8;
+	const double minTime = 0.1;
+	CSwing &swing = _Swings[0];
+	const double timeLeft = speed() > 0.0 ? std::max(maxDist/speed(), minTime) : swing.Impact;
+	if(swing.Impact > timeLeft)
+	{
+		swing.Offset = swing.Impact - timeLeft;
+		playAnimSounds(swing.SoundId, 0.0, swing.Offset);
+	}
+	return swing.Impact - swing.Offset;
+}// skipSwingStart //
+
+//-----------------------------------------------
+// continueAsSwing :
+//-----------------------------------------------
+bool CCharacterCL::continueAsSwing()
+{
+	const uint id = animId(MOVE);
+	const double length = EAM->getAnimationLength(id);
+	if(animIndex(MOVE) == CAnimation::UnknownAnim || length <= 0.0)
+		return false;
+	const double offset = std::min(animOffset(MOVE), length);
+	if(isSwingAnim(id, offset))
+	{
+		// The upper body does not change.
+		clearSwings();
+		_Swings[0].Id = id;
+		_Swings[0].SoundId = _SoundId[MOVE];
+		_Swings[0].Offset = offset;
+		_Swings[0].Weight = 1.f;
+		_LastSwingId = id;
+		return true;
+	}
+	// The hips turn too far: end with another one, from the same part of it.
+	if(!startSwing(animState(MOVE)))
+		return false;
+	_Swings[0].Offset = EAM->getAnimationLength(_Swings[0].Id)*offset/length;
+	return true;
+}// continueAsSwing //
+
+//-----------------------------------------------
+// updateSwings :
+//-----------------------------------------------
+void CCharacterCL::updateSwings(double timeStep)
+{
+	if(!isSwinging())
+		return;
+	const double fadeTime = 0.15;
+	const double fadeOutTime = 0.25;
+	CSwing &swing = _Swings[0];
+	const double length = EAM->getAnimationLength(swing.Id);
+	const double lastOffset = swing.Offset;
+	swing.Offset = std::min(swing.Offset + timeStep, length);
+	playAnimSounds(swing.SoundId, lastOffset, swing.Offset);
+	// An attack, a spell or an emote of the whole body replaces it. The side step too, see isMovingToSide.
+	const bool stop = !canSwing() || isMovingToSide() || swing.Offset >= length - fadeOutTime || _CurrentState == nullptr
+		|| (!_CurrentState->Move && !_CurrentState->Rotation && animState(MOVE) != CAnimationStateSheet::Idle);
+	swing.Weight += (float)(stop ? -timeStep/fadeOutTime : timeStep/fadeTime);
+	clamp(swing.Weight, 0.f, 1.f);
+	if(stop && swing.Weight <= 0.f)
+	{
+		clearSwings();
+		if(_CurrentState == nullptr || !_CurrentState->Attack)
+			stopItemAttackFXs();
+		return;
+	}
+
+	// The one before goes on until the new one hides it.
+	if(_Swings[1].Id != UPlayList::empty)
+	{
+		_Swings[1].Offset = std::min(_Swings[1].Offset + timeStep, (double)EAM->getAnimationLength(_Swings[1].Id));
+		if(swing.Weight >= 1.f || stop)
+			_Swings[1].Id = UPlayList::empty;
+	}
+}// updateSwings //
+
+//-----------------------------------------------
+// displaySwings :
+// The mixer divides by the sum of the weights, and the weights of the other animations have a sum of 1.
+//-----------------------------------------------
+void CCharacterCL::displaySwings()
+{
+	const float weight0 = isSwinging() ? _Swings[0].Weight : 0.f;
+	const float weight1 = _Swings[1].Id != UPlayList::empty ? _Swings[1].Weight : 0.f;
+	// Part of the move in the upper body, never 0.
+	const float move = std::max((1.f-weight0)*(1.f-weight1), 0.001f);
+	const float weights[NbSwings] = { weight0/move, (1.f-weight0)*weight1/move };
+	for(uint i=0; i<NbSwings; ++i)
+	{
+		const uint8 slot = (uint8)(SwingSlot+i);
+		_PlayList->setAnimation(slot, _Swings[i].Id);
+		if(_Swings[i].Id == UPlayList::empty)
+		{
+			_PlayList->setWeight(slot, 0.f);
+			continue;
+		}
+		_PlayList->setSkeletonWeight(slot, EAM->upperBodyMask());
+		_PlayList->setSpeedFactor(slot, 1.f);
+		_PlayList->setWrapMode(slot, UPlayList::Clamp);
+		_PlayList->setTimeOrigin(slot, TimeInSec-_Swings[i].Offset);
+		_PlayList->setWeight(slot, weights[i]);
+	}
+}// displaySwings //
+
+//-----------------------------------------------
+// clearSwings :
+//-----------------------------------------------
+void CCharacterCL::clearSwings()
+{
+	for(uint i=0; i<NbSwings; ++i)
+	{
+		_Swings[i].Id = UPlayList::empty;
+		_Swings[i].SoundId = CSoundAnimationNoId;
+		_Swings[i].Offset = 0.0;
+		_Swings[i].Weight = 0.f;
+		_Swings[i].Impact = 0.0;
+		_Swings[i].Steps = false;
+	}
+}// clearSwings //
+
+//-----------------------------------------------
+// startAttackFXs :
+//-----------------------------------------------
+void CCharacterCL::startAttackFXs()
+{
+	if(_CurrentBehaviour.Behaviour == MBEHAV::RANGE_ATTACK)
+		startItemAttackFXs(_CurrentBehaviour.Range.ImpactIntensity != 0, _CurrentBehaviour.Range.ImpactIntensity);
+	else
+		startItemAttackFXs(_CurrentBehaviour.Combat.ImpactIntensity != 0 && _CurrentBehaviour.Combat.HitType != HITTYPE::Failed, _CurrentBehaviour.Combat.ImpactIntensity);
+}// startAttackFXs //
 
 //-----------------------------------------------
 // endAnimTransition :
@@ -3290,8 +3548,9 @@ KeyChosen:
 	bool sameAnim = lastAnimStateId == animState(MOVE) && _OldAutomaton == _CurrentAutomaton;
 	if(!sameAnim)
 	{
-		// Stop FXs.
-		stopItemAttackFXs();
+		// Stop FXs. The ones of a swing of the upper body go on during the moves.
+		if(!isSwinging())
+			stopItemAttackFXs();
 		stopAttachedFXForCurrrentAnim(true); // stop all anim fx, including looping fxs
 	}
 	else
@@ -3380,14 +3639,7 @@ KeyChosen:
 			}
 			else if (_CurrentState->Attack)
 			{
-				if(_CurrentBehaviour.Behaviour == MBEHAV::RANGE_ATTACK)
-				{
-					startItemAttackFXs(_CurrentBehaviour.Range.ImpactIntensity != 0, _CurrentBehaviour.Range.ImpactIntensity);
-				}
-				else
-				{
-					startItemAttackFXs(_CurrentBehaviour.Combat.ImpactIntensity != 0 && _CurrentBehaviour.Combat.HitType != HITTYPE::Failed, _CurrentBehaviour.Combat.ImpactIntensity);
-				}
+				startAttackFXs();
 			}
 
 
@@ -3891,6 +4143,14 @@ ADD_METHOD(void CCharacterCL::updateAnimationState())
 			|| (_Mode == MBEHAV::COMBAT && _CurrentState->NextMode == MBEHAV::NORMAL)
 			|| (_Mode == MBEHAV::COMBAT && _ModeWanted == MBEHAV::NORMAL && _CurrentState->Attack))
 		&& _RunStartTimeNoPop != INVALID_TIME && TimeInSec >= _RunStartTimeNoPop;
+	// The character moves during a standing attack: the upper body goes on with it, and the legs move. Not in a side step.
+	if(_CurrentState->Attack && !_CurrentState->Move && _CurrentBehaviour.Behaviour != MBEHAV::RANGE_ATTACK && animOffset(MOVE) < animLength
+		&& (lateForMove || dist2Dest() > ClientCfg.DestThreshold) && canSwing() && !isMovingToSide() && continueAsSwing())
+	{
+		// Idle chooses the right move at once.
+		setAnim(CAnimationStateSheet::Idle);
+		return;
+	}
 	// Check Anim length
 	if(animOffset(MOVE) >= animLength || lateForMove)
 	{
@@ -3932,10 +4192,11 @@ ADD_METHOD(void CCharacterCL::updateAnimationState())
 		if(_CurrentState->BrkAtDest && dist2Dest() <= ClientCfg.DestThreshold)
 		{
 			_MaxLoop = false;
-			// A player arrives just after the start of an attack, most of the time the first one of a fight: go on with the standing
-			// attack, or nothing is seen of it. In a run the moving one can be over already, it is played at the speed of the feet.
+			// It arrives during an attack: go on with the standing one from the same time, or the end of it is not seen. A player also
+			// just after the start of an attack that was not shown, most of the time the first one of a fight.
 			const double atkTime = TimeInSec - _LastAtkTime;
-			if(isPlayer() && _Mode == MBEHAV::COMBAT && _CurrentState->Move && _StandingAtkState != CAnimationStateSheet::UnknownState && atkTime < 0.5)
+			if(!isSwinging() && _Mode == MBEHAV::COMBAT && _CurrentState->Move && _StandingAtkState != CAnimationStateSheet::UnknownState
+				&& (_CurrentState->Attack || (isPlayer() && atkTime < 0.5)))
 			{
 				setAnim(_StandingAtkState);
 				animOffset(MOVE, std::min(atkTime, (double)EAM->getAnimationLength(animId(MOVE))));
@@ -4020,8 +4281,8 @@ ADD_METHOD(void CCharacterCL::updateAnimationState())
 		if( !(isUser() && ClientCfg.AutomaticCamera==false) )
 		{
 			// The heading of another character comes in steps of up to 30 degrees when somebody runs around it: the body follows
-			// smoothly, or it jumps at each one.
-			if(_CurrentState->AdjustOri && !isUser() && ClientCfg.BodyTurnTime > 0)
+			// smoothly, or it jumps at each one. The user too: with the turn below, a short attack goes past the front.
+			if(_CurrentState->AdjustOri && ClientCfg.BodyTurnTime > 0)
 				turnBodyToFront();
 			else if(_CurrentState->AdjustOri)
 			{
@@ -4391,7 +4652,7 @@ inline static void getResistAndDistance(uint8 packedInfo, bool isDirectAttack, b
 }
 
 // *********************************************************************************************
-void CCharacterCL::performCurrentAttackEnd(const CBehaviourContext &bc, bool directOffensifSpell, vector<double> &targetHitDates, TAnimStateKey animForCombat)
+void CCharacterCL::performCurrentAttackEnd(const CBehaviourContext &bc, bool directOffensifSpell, vector<double> &targetHitDates, TAnimStateKey animForCombat, double swingImpact)
 {
 	if (!_CurrentAttack) return;
 	if (!_CurrentAttack->Sheet) return;
@@ -4453,8 +4714,11 @@ void CCharacterCL::performCurrentAttackEnd(const CBehaviourContext &bc, bool dir
 			{
 				// default
 				delay= 0.5f;
+				// the upper body can start in the middle of the attack
+				if(swingImpact >= 0.0)
+					delay= (float)swingImpact;
 				// if the animation has been correctly chosen
-				if(animForCombat!=CAnimationStateSheet::UnknownState)
+				else if(animForCombat!=CAnimationStateSheet::UnknownState)
 				{
 					// try to get the MeleeImpactDelay that is stored in the sheet (given by graphists)
 					const CAnimationSet	*animSet= currentAnimSet()[MOVE];
@@ -5111,12 +5375,20 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 
 	TAnimStateKey	combatAnimState= CAnimationStateSheet::UnknownState;
 	bool			isMovingCombatAnimState= false;
+	bool			swing= false;
+	double			swingImpact= -1.0;
 	// if the behaviour is for combat, compute now the animation to apply
 	if( !behaviour.isMagic() && ( behaviour.isCombat() || behaviour.isCreatureAttack() ) )
 	{
-		isMovingCombatAnimState= _CurrentState && _CurrentState->Move && (_CurrentState->OnAtk != CAnimationStateSheet::UnknownState)
-			&& (isUser() || dist2Dest() > ClientCfg.DestThreshold);
-		// Atk Animation when NOT moving
+		// While moving the upper body attacks, and the legs keep the move. It is not for the ranged weapons, nor for a side step:
+		// there the whole body does the standing attack and slides.
+		const bool movingSwing= behaviour.Behaviour != RANGE_ATTACK && canSwing() && !isMovingToSide() && _CurrentState != nullptr
+			&& (_CurrentState->Move || dist2Dest() > ClientCfg.DestThreshold);
+		// Atk Animation when moving
+		TAnimStateKey movingState= CAnimationStateSheet::UnknownState;
+		if(_CurrentState && _CurrentState->Move && (isUser() || dist2Dest() > ClientCfg.DestThreshold))
+			movingState= _CurrentState->OnAtk;
+		// Atk Animation when NOT moving, or for the upper body
 		{
 			// select the combat animation.
 			switch(behaviour.Behaviour)
@@ -5194,9 +5466,13 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 		}
 		_StandingAtkState= combatAnimState;
 		_LastAtkTime= TimeInSec;
-		// Atk Animation when moving
-		if(isMovingCombatAnimState)
-			combatAnimState= _CurrentState->OnAtk;
+		if(movingSwing)
+			swing= startSwing(combatAnimState);
+		if(swing)
+			swingImpact= skipSwingStart();
+		isMovingCombatAnimState= swing || movingState != CAnimationStateSheet::UnknownState;
+		if(!swing && isMovingCombatAnimState)
+			combatAnimState= movingState;
 	}
 
 
@@ -5212,7 +5488,7 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 	if (isCurrentBehaviourAttackEnd())
 	{
 		// retrieve target hit dates, so flying HPs have the correct ones
-		performCurrentAttackEnd(bc, selfSpell && isOffensif, targetHitDates, combatAnimState);
+		performCurrentAttackEnd(bc, selfSpell && isOffensif, targetHitDates, combatAnimState, swingImpact);
 	}
 
 	// INFO : display some debug information.
@@ -5308,7 +5584,9 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 		}
 
 		// Apply the state animation chosen before
-		if(combatAnimState!=CAnimationStateSheet::UnknownState)
+		if(swing)
+			startAttackFXs();
+		else if(combatAnimState!=CAnimationStateSheet::UnknownState)
 			setAnim(combatAnimState);
 
 		// move camera so view doesn't change
@@ -6508,55 +6786,65 @@ void CCharacterCL::animEventsProcessing(double startTime, double stopTime)
 		stepsFromUpdateSound= _CurrentState->Move
 			|| (_CurrentState->Rotation && UserEntity && !UserEntity->getVelocity().isNull());
 	}
-	if(!stepsFromUpdateSound)
+	// The attack made for the run has its own steps (see startSwing).
+	const bool stepsFromSwing= isSwinging() && _Swings[0].Steps && canSwing() && !_CurrentState->Attack;
+	if(!stepsFromUpdateSound && !stepsFromSwing)
 	{
-		// The sounds of the user are played at the level set for them.
-		if(_Slot == 0 && SoundMngr)
-			_SoundContext.RelativeGain = SoundMngr->getUserEntitySoundLevel();
-		// Retreive the surface material
-		uint32 matId= getGroundType();
-		// Set the material id var
-		_SoundContext.Args[0] = matId;
-		if(_Sheet)
-		{
-			// Set the sound family var
-			_SoundContext.Args[2] = _Sheet->SoundFamily;
-			// Set the sound variation var
-			_SoundContext.Args[3] = _Sheet->SoundVariation;
-		}
-		else
-		{
-			// Set the sound family var
-			_SoundContext.Args[2] = 0;
-			// Set the sound variation var
-			_SoundContext.Args[3] = 0;
-		}
-		// Sound Process.
-		CSoundAnimManager* sndMngr = CSoundAnimManager::instance();
-		if(sndMngr && (_SoundId[MOVE] != CSoundAnimationNoId))
-		{
-			_SoundContext.Position = pos();
-			// Look for the cluster(s) containing this character...
-			std::vector<NL3D::CCluster*>	clusters;
-			if (!_Instance.empty())
-			{
-				// single meshed
-				_Instance.getLastParentClusters(clusters);
-			}
-			else if (!_Skeleton.empty())
-			{
-				// Skel meshed
-				_Skeleton.getLastParentClusters(clusters);
-			}
-			CCluster *pcluster = nullptr;
-			// use the first cluster if at leat one available
-			if (!clusters.empty())
-				pcluster = clusters.front();
-			sndMngr->playAnimation(_SoundId[MOVE], (float) startTime, (float) stopTime, pcluster, _SoundContext);
-		}
+		playAnimSounds(_SoundId[MOVE], startTime, stopTime);
 	}
 
 }// animEventsProcessing //
+
+//-----------------------------------------------
+// playAnimSounds :
+//-----------------------------------------------
+void CCharacterCL::playAnimSounds(TSoundAnimId soundId, double startTime, double stopTime)
+{
+	// The sounds of the user are played at the level set for them.
+	if(_Slot == 0 && SoundMngr)
+		_SoundContext.RelativeGain = SoundMngr->getUserEntitySoundLevel();
+	// Retreive the surface material
+	uint32 matId= getGroundType();
+	// Set the material id var
+	_SoundContext.Args[0] = matId;
+	if(_Sheet)
+	{
+		// Set the sound family var
+		_SoundContext.Args[2] = _Sheet->SoundFamily;
+		// Set the sound variation var
+		_SoundContext.Args[3] = _Sheet->SoundVariation;
+	}
+	else
+	{
+		// Set the sound family var
+		_SoundContext.Args[2] = 0;
+		// Set the sound variation var
+		_SoundContext.Args[3] = 0;
+	}
+	// Sound Process.
+	CSoundAnimManager* sndMngr = CSoundAnimManager::instance();
+	if(sndMngr && (soundId != CSoundAnimationNoId))
+	{
+		_SoundContext.Position = pos();
+		// Look for the cluster(s) containing this character...
+		std::vector<NL3D::CCluster*>	clusters;
+		if (!_Instance.empty())
+		{
+			// single meshed
+			_Instance.getLastParentClusters(clusters);
+		}
+		else if (!_Skeleton.empty())
+		{
+			// Skel meshed
+			_Skeleton.getLastParentClusters(clusters);
+		}
+		CCluster *pcluster = nullptr;
+		// use the first cluster if at leat one available
+		if (!clusters.empty())
+			pcluster = clusters.front();
+		sndMngr->playAnimation(soundId, (float) startTime, (float) stopTime, pcluster, _SoundContext);
+	}
+}// playAnimSounds //
 
 //-----------------------------------------------
 // updatePreCollision :
@@ -7084,8 +7372,8 @@ double CCharacterCL::getTheMove(double loopTimeStep, double oldMovingTimeOffset,
 	double move;
 	if(_CurrentState)
 	{
-		// A Real Move State
-		if(_CurrentState->Move)
+		// A Real Move State. An attack does not have the speed of the move (see computeSpeedFactor): it slides.
+		if(_CurrentState->Move && !_CurrentState->Attack)
 		{
 			// Get the covered distance from the animation.
 			move = getTheMove(loopTimeStep, oldMovingTimeOffset, MOVE);
@@ -7099,7 +7387,7 @@ double CCharacterCL::getTheMove(double loopTimeStep, double oldMovingTimeOffset,
 			}
 		}
 		// Slide
-		else if(_CurrentState->Slide)
+		else if(_CurrentState->Slide || _CurrentState->Move)
 		{
 			move = speed() * loopTimeStep;
 			// The move must be significant.
@@ -7262,6 +7550,7 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 	{
 		H_AUTO ( RZ_Client_Entity_CL_Update_Pos_Set_Play_List );
 		updateBlend(frameTimeRemaining);
+		updateSwings(frameTimeRemaining);
 	}
 	uint antiFreezeCounter = 0;
 	// The first stage could not be applied (it waits for a mode).
@@ -7570,7 +7859,11 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 						}
 						child->runFactor(childRunFactor);
 						if(child->playList())
+						{
 							child->updateBlend(frameTime);
+							// Ends the one of a character that gets on a mount.
+							child->updateSwings(frameTime);
+						}
 						child->processFrame(currentTimeInMs);
 					}
 					child->pacsMove(pos());	// Move the child at the same position than the parent.
@@ -7816,6 +8109,7 @@ ADD_METHOD(void CCharacterCL::updateDisplay(CEntityCL *parent))
 			weight = 1.0f;
 		_PlayList->setWeight(MOVE,           weight*(float)(1.0-runFactor()));
 		_PlayList->setWeight(MOVE_BLEND_OUT, weight*(float)runFactor());
+		displaySwings();
 		// If the animation exist update the display.
 		if(animIndex(MOVE) != CAnimation::UnknownAnim)
 		{
