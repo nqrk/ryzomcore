@@ -2151,7 +2151,7 @@ double CCharacterCL::computeSpeedFactor(double speedToDest)
 					if(speedToDest != -1)
 					{
 						// Compute the animation average speed according to the scale.
-						double animSpeed = EAM->getAnimationAverageSpeed(anim->id())*getSheetScale()*_CustomScalePos*_CharacterScalePos;
+						double animSpeed = EAM->getAnimationAverageSpeed(anim->id())*_CustomScalePos*_CharacterScalePos;
 						if(animSpeed > 0.0)
 							speedFactor = speedToDest / animSpeed;
 						else
@@ -5451,8 +5451,8 @@ ADD_METHOD(void CCharacterCL::playToEndAnim(const double &startTimeOffset, doubl
 	{
 		uint animWalkId = animId(MOVE);
 		uint animRunId  = animId(MOVE_BLEND_OUT);
-		double animWalkSpeed = EAM->getAnimationAverageSpeed(animWalkId)*getSheetScale()*_CustomScalePos*_CharacterScalePos;
-		double animRunSpeed  = EAM->getAnimationAverageSpeed(animRunId)*getSheetScale()*_CustomScalePos*_CharacterScalePos;
+		double animWalkSpeed = EAM->getAnimationAverageSpeed(animWalkId)*_CustomScalePos*_CharacterScalePos;
+		double animRunSpeed  = EAM->getAnimationAverageSpeed(animRunId)*_CustomScalePos*_CharacterScalePos;
 		if(animWalkSpeed<=animRunSpeed)
 		{
 			double startTimeOffRun = animOffset(MOVE_BLEND_OUT);
@@ -6646,6 +6646,8 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		}
 	}
 	uint antiFreezeCounter = 0;
+	// The first stage could not be applied (it waits for a mode).
+	bool stageWaits = false;
 	// While the time Step is not Null.
 	while(frameTimeRemaining > 0)
 	{
@@ -6717,6 +6719,24 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		// Backup the old time offset.
 		double oldMovingTimeOffset    = animOffset(MOVE);
 		double oldMovingTimeOffsetRun = animOffset(MOVE_BLEND_OUT);
+		bool posInStage = false;
+		double stageTime = -1.0;
+		if(!_Stages._StageSet.empty())
+		{
+			H_AUTO ( RZ_Client_Entity_CL_Update_Pos_Move );
+			// Get the reference on the current stage.
+			CStageSet::TStageSet::iterator it = _Stages._StageSet.begin();
+			CStage &stage = (*it).second;
+			if(_Mode == MBEHAV::COMBAT_FLOAT && !_IsThereAMode)
+				posInStage = false;
+			else
+				posInStage = stage.isPresent(CLFECOMMON::PROPERTY_POSITION);
+			stageTime  = stage.time();
+		}
+		// A stage without position is applied at its time: play until there, and the rest of the frame in the next loop. Else the
+		// character moves for the whole frame, then once more for the time after the stage.
+		if(stageTime >= 0.0 && !posInStage && !stageWaits && (_LastFrameTime+loopTimeStep) > stageTime)
+			loopTimeStep = std::max(stageTime - _LastFrameTime, 0.0);
 		// WARNING -> Unknown Animation Selected.
 		// Play the time step for the loop and truncate to End Anim if Time Step too big.
 		if((_CurrentState != nullptr) && (animIndex(MOVE) != CAnimation::UnknownAnim))
@@ -6735,21 +6755,6 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		/////////////////////
 		// (DEBUG) : Backup the Animation Time Offset after the adjustment with end anim to make some checks.
 		double backupAnimTimeOff = animOffset(MOVE);
-		//
-		bool posInStage = false;
-		double stageTime = -1.0;
-		if(!_Stages._StageSet.empty())
-		{
-			H_AUTO ( RZ_Client_Entity_CL_Update_Pos_Move );
-			// Get the reference on the current stage.
-			CStageSet::TStageSet::iterator it = _Stages._StageSet.begin();
-			CStage &stage = (*it).second;
-			if(_Mode == MBEHAV::COMBAT_FLOAT && !_IsThereAMode)
-				posInStage = false;
-			else
-				posInStage = stage.isPresent(CLFECOMMON::PROPERTY_POSITION);
-			stageTime  = stage.time();
-		}
 		// dist2FirstPos() should not be Null if the destination is not Null (because of the code in updateStage).
 		if(dist2FirstPos() > 0.0)
 		{
@@ -6802,7 +6807,7 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		}
 
 		// If there is no position in the next stage and the stage should be done already.
-		if(!_Stages._StageSet.empty() && !posInStage && !stageReach && !allToFirstPos && ((_LastFrameTime+loopTimeStep) >= stageTime))
+		if(!_Stages._StageSet.empty() && !posInStage && !stageReach && !allToFirstPos && ((_LastFrameTime+loopTimeStep) >= stageTime-0.000001))
 		{
 			// Backup 'loopTimeStep' just in case of the stage could not be done.
 			buLoopTimeStep = loopTimeStep;
@@ -6863,7 +6868,10 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		{
 			H_AUTO ( RZ_Client_Entity_CL_Update_Pos_Apply_Current_Stage );
 			if(!applyCurrentStage())
+			{
 				loopTimeStep = buLoopTimeStep;
+				stageWaits = true;
+			}
 		}
 		// Compute the remaining Time Step.
 		frameTimeRemaining -= loopTimeStep;
