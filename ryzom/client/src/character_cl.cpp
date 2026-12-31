@@ -317,6 +317,12 @@ CCharacterCL::CCharacterCL()
 	_IsThereAMode = false;
 	_ImportantStepTime= 0.0;
 	_StartDecreaseLCTImpact= 0;
+	_MoveAdvance = 0.0;
+	_MoveAdvanceTime = -1.0;
+	_LastPosTick = 0;
+	_LastPosLate = false;
+	_LastPosReceived = CVectorD::Null;
+	_LastPosSpeed = 0.0;
 
 	// Entity has no look and so is not displayable for the time.
 	_LookRdy = false;
@@ -1203,6 +1209,7 @@ void CCharacterCL::updateVisualPropertyPos(const NLMISC::TGameCycle &gameCycle, 
 	{
 		// Adjust the Predicted Interval to fix some "bug" into the Prediction Algo.
 		NLMISC::TGameCycle adjustedPI = adjustPI(x, y, z, pI);
+		addMoveMargin(gameCycle, CVectorD(x, y, z));
 		// Add Stage.
 		_Stages.addStage(gameCycle, PROPERTY_POSX, prop, adjustedPI);
 		_Stages.addStage(gameCycle, PROPERTY_POSY, nodeY->getValue64());
@@ -5539,6 +5546,95 @@ ADD_METHOD(void CCharacterCL::playToEndAnim(const double &startTimeOffset, doubl
 }// playToEndAnim //
 
 //-----------------------------------------------
+// addMoveMargin :
+// The entity needs a position when it reaches the one before. Measured with the arrival of each position, so the ping of both
+// players, its variations, the losses and the time between two positions (longer with the distance) are all in it.
+//-----------------------------------------------
+void CCharacterCL::addMoveMargin(const NLMISC::TGameCycle &gameCycle, const CVectorD &position)
+{
+	const uint nbMargins = 12;
+	const sint32 interval = (sint32)(gameCycle - _LastPosTick);
+	// An old one, or the same tick
+	if(_LastPosTick != 0 && interval <= 0)
+		return;
+	if(_LastPosTick != 0)
+	{
+		// More than 1 s: the entity did not move, or it is far and all its positions are like that (then the full delay is needed).
+		bool late = interval > 10;
+		// A character that stops and goes again needs no more delay. The positions of a near one come at least every
+		// (distance/5 + 1) ticks (see adjustPI): after a longer time it stood, except if it kept its speed (lost positions).
+		CVectorD toUser = position - UserEntity->pos();
+		toUser.z = 0.0;
+		CVectorD move = position - _LastPosReceived;
+		move.z = 0.0;
+		const double moved = move.norm();
+		if((double)interval > toUser.norm()/5.0 + 2.0 && moved < 0.6*_LastPosSpeed*(double)interval)
+			late = true;
+		_LastPosSpeed = moved/(double)interval;
+		if(!late || _LastPosLate)
+		{
+			double margin = 0.0;
+			if(interval <= 10)
+				margin = (double)(sint32)(_LastPosTick - NetMngr.getCurrentClientTick())
+					- (double)(T1 - NetMngr.getMachineTimeAtTick())/(double)std::max((sint32)NetMngr.getMsPerTick(), (sint32)1);
+			_MoveMargins.push_back(margin);
+			if(_MoveMargins.size() > nbMargins)
+				_MoveMargins.erase(_MoveMargins.begin());
+		}
+		_LastPosLate = late;
+	}
+	_LastPosTick = gameCycle;
+	_LastPosReceived = position;
+}// addMoveMargin //
+
+//-----------------------------------------------
+// updateMoveAdvance :
+//-----------------------------------------------
+void CCharacterCL::updateMoveAdvance()
+{
+	// Once per frame
+	if(_MoveAdvanceTime == TimeInSec)
+		return;
+	const double ticks = _MoveAdvanceTime < 0.0 ? 0.0 : std::max(TimeInSec - _MoveAdvanceTime, 0.0)*1000.0/(double)std::max((sint32)NetMngr.getMsPerTick(), (sint32)1);
+	_MoveAdvanceTime = TimeInSec;
+
+	// The moves of the user and of his mount are not from the server.
+	if(isUser() || (isRiding() && _Rider == 0))
+	{
+		_MoveAdvance = 0.0;
+		return;
+	}
+	// The rider with the mount
+	if(isRiding() && _Mount != CLFECOMMON::INVALID_SLOT)
+	{
+		const CCharacterCL *mount = dynamic_cast<const CCharacterCL *>(EntitiesMngr.entity(_Mount));
+		if(mount && mount != this)
+		{
+			_MoveAdvance = mount->_MoveAdvance;
+			return;
+		}
+	}
+
+	double wanted = 0.0;
+	if(ClientCfg.AdaptiveMoveDelay && _MoveMargins.size() >= 3)
+	{
+		// Half a tick of reserve, for a position that comes later than the last ones or is lost.
+		wanted = *std::min_element(_MoveMargins.begin(), _MoveMargins.end()) - 0.5;
+		// At least one tick of delay
+		const double maxAdvance = (double)(sint32)(NetMngr.getCurrentServerTick() - NetMngr.getCurrentClientTick()) - 1.0;
+		wanted = std::max(std::min(wanted, maxAdvance), 0.0);
+	}
+	// Nothing to play: the change is not visible.
+	if(_Stages._StageSet.empty())
+		_MoveAdvance = wanted;
+	// During a move the speed changes with the advance: 10% faster to catch up, 25% slower when the positions come too late.
+	else if(wanted > _MoveAdvance)
+		_MoveAdvance = std::min(wanted, _MoveAdvance + 0.1*ticks);
+	else
+		_MoveAdvance = std::max(wanted, _MoveAdvance - 0.25*ticks);
+}// updateMoveAdvance //
+
+//-----------------------------------------------
 // updateStages :
 // Call this method to give a time for each stage, compute distance to destination and some more information.
 // \todo GUIGUI : clean up
@@ -5546,6 +5642,8 @@ ADD_METHOD(void CCharacterCL::playToEndAnim(const double &startTimeOffset, doubl
 void CCharacterCL::updateStages()
 {
 	H_AUTO ( RZ_Client_Entity_CL_updateStages );
+
+	updateMoveAdvance();
 
 	_FirstPos			= INVALID_POS;	// No First Position
 	_FirstTime			= INVALID_TIME;	//- No First Position
@@ -5643,6 +5741,8 @@ void CCharacterCL::updateStages()
 		// *** Compute the estimated Time for the Stage.
 		// Compute difference in Game Cycle Between the current Game Cycle and the current Stage.
 		sint32 t;
+		// Part of _MoveAdvance for this stage
+		double advance = 0.0;
 		if(ClientCfg.StageLCTUsage==CClientConfig::StageUseAllLCT)
 			t= (*it).first - NetMngr.getCurrentClientTick();
 		else if(ClientCfg.StageLCTUsage==CClientConfig::StageUseNoLCT)
@@ -5668,7 +5768,10 @@ void CCharacterCL::updateStages()
 
 			// if full impact
 			if(lcti>=256)
+			{
 				t= (*it).first - NetMngr.getCurrentClientTick();
+				advance = _MoveAdvance;
+			}
 			// if no impact
 			else if(lcti<=0)
 				t= (*it).first - NetMngr.getCurrentServerTick();
@@ -5678,10 +5781,11 @@ void CCharacterCL::updateStages()
 				sint32	twlct= (*it).first - NetMngr.getCurrentClientTick();
 				sint32	twolct= (*it).first - NetMngr.getCurrentServerTick();
 				t= (twlct*lcti + twolct*(256-lcti))>>8;
+				advance = _MoveAdvance*(double)lcti/256.0;
 			}
 		}
 		// Compute the estimated Time for the Stage.
-		stage.time( (double)(NetMngr.getMachineTimeAtTick() + t*NetMngr.getMsPerTick())/1000.0 );
+		stage.time( ((double)(NetMngr.getMachineTimeAtTick() + t*NetMngr.getMsPerTick()) - advance*(double)NetMngr.getMsPerTick())/1000.0 );
 
 
 		// *** Important step is used for "Panic mode" animation acceleration. skip the first stage

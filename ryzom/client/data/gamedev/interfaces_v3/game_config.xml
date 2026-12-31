@@ -776,7 +776,14 @@
 
 			<!-- Both choices are for the next connection -->
 			<view type="text" id="restart_note" posparent="rate_note" posref="BL TL" x="-20" y="-12" color="255 255 255 192" fontsize="10" shadow="true" multi_line="true" multi_line_space="0" hardtext="uigcConnectionRestartNote" />
+			<view style="sgc_title2" type="text" id="others_title" posparent="restart_note" posref="BL TL" x="0" y="-12" hardtext="uigcOtherCharacters" />
+			<else />
+			<view style="sgc_title2" type="text" id="others_title" posparent="current" posref="BL TL" x="-20" y="-12" hardtext="uigcOtherCharacters" />
 			<endif />
+
+			<!-- AdaptiveMoveDelay of client.cfg. It acts at once -->
+			<instance template="tgcw_checkbox" id="move_delay" text="uigcAdaptiveMoveDelay" posparent="others_title" posref="BL TL" x="20" y="-4" />
+			<view type="text" id="move_delay_note" posparent="move_delay" posref="BL TL" x="0" y="-4" color="255 255 255 192" fontsize="10" shadow="true" multi_line="true" multi_line_space="0" hardtext="uigcAdaptiveMoveDelayNote" />
 		</group>
 		<ctrl style="skin_scroll" id="sb_network" align="T" target="network" posparent="crop" posref="TL TR" x="-8" y="0" />
 		<!-- *** -->
@@ -839,6 +846,8 @@
 			<param ui="general:scale:c" type="cfg" realtime="false" ui_view="general:scale:c_res" ui_decimal="2" widget="sbfloat" link="InterfaceScale" />
 			<param ui="general:waitvbl:c" type="cfg" realtime="true" widget="boolbut" link="WaitVBL" />
 			<param ui="general:maxfps:c" type="cfg" realtime="true" widget="sbint" ui_view="general:maxfps:c_res" link="MaxFPS" />
+
+			<param ui="network:move_delay:c" type="cfg" realtime="true" widget="boolbut" link="AdaptiveMoveDelay" />
 
 			<param ui="landscape:lvi:c" type="cfg" widget="sbfloat_round" realtime="end_scroll" ui_view="landscape:lvi:c_res" ui_unit="uigcUnitMeters" link="Vision" preset="UI:TEMP:PRESET_LAND" />
 			<param ui="landscape:ltn:c" type="cfg" widget="sbfloat_round" realtime="true" ui_view="landscape:ltn:c_res" ui_unit="uigcUnitMeters" link="LandscapeTileNear" preset="UI:TEMP:PRESET_LAND" />

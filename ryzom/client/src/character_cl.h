@@ -671,6 +671,20 @@ protected:
 	// if 0(default), LCT is fully applied, else this is the ServerTick when the LCT impact decrease
 	NLMISC::TGameCycle							_StartDecreaseLCTImpact;
 
+	/// Part of the LCT not needed for this character, in ticks : its stages are played that much earlier.
+	double										_MoveAdvance;
+	/// Last frame that updated _MoveAdvance.
+	double										_MoveAdvanceTime;
+	/// For the last positions received : how many ticks before the time to be at the position before it (without the advance).
+	std::vector<double>							_MoveMargins;
+	/// Tick of the last position received, 0 if none.
+	NLMISC::TGameCycle							_LastPosTick;
+	/// The last position came a long time after the one before.
+	bool										_LastPosLate;
+	/// Last position received, and the speed between it and the one before (in m per tick).
+	NLMISC::CVectorD							_LastPosReceived;
+	double										_LastPosSpeed;
+
 	// this time is the estimated time of the first important stage (excluding the first one)
 	double										_ImportantStepTime;
 
@@ -906,6 +920,10 @@ protected:
 
 	/// Call this method to give a time for each stage, compute distance to destination and some more information.
 	void updateStages();
+	/// A position was received : measure how early.
+	void addMoveMargin(const NLMISC::TGameCycle &gameCycle, const NLMISC::CVectorD &position);
+	/// Compute the part of the LCT that is not needed (once per frame).
+	void updateMoveAdvance();
 
 	/**
 	 * Manage Events that could be created by the animation (like sound).

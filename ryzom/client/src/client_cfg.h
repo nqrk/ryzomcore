@@ -192,6 +192,9 @@ struct CClientConfig
 	/// What the player's connection carries towards the client, in bits per second (0: not said, the frontend finds
 	/// out). Told to the frontend at login on protocol level ryzomcore/4.2, which starts and keeps its streams under it.
 	uint32			ConnectionRate;
+	/// The other characters are shown late, so that their next position is there in time. true = the shortest delay possible with
+	/// the connection, measured for each character. false = always the full delay, about 1.1 s.
+	bool			AdaptiveMoveDelay;
 	/// Login.
 	bool			DisplayAccountButtons;
 	string			CreateAccountURL;

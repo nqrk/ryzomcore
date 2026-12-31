@@ -335,6 +335,7 @@ CClientConfig::CClientConfig()
 	QuicCertValidation	= true;
 	QuicStreams			= false; // client_default.cfg turns it on
 	ConnectionRate		= 0;
+	AdaptiveMoveDelay	= true;
 
 	TexturesInterface.push_back("texture_interfaces_v3");
 	TexturesInterfaceDXTC.push_back("texture_interfaces_dxtc");
@@ -952,6 +953,7 @@ void CClientConfig::setValues()
 	READ_BOOL_FV(QuicCertValidation)
 	READ_BOOL_FV(QuicStreams)
 	READ_INT_FV(ConnectionRate)
+	READ_BOOL_FV(AdaptiveMoveDelay)
 
 	READ_BOOL_DEV(DisplayAccountButtons)
 	READ_STRING_DEV(CreateAccountURL)
