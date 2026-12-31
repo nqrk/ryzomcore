@@ -195,6 +195,11 @@ CUserEntity::CUserEntity()
 	_MoveToAction= CUserEntity::None;
 	_MoveToDist= 0.0;
 	_MoveToColStartTime= 0;
+	_ForwardSpeed = 0.0;
+	_ForwardStarting = false;
+	_MountTurning = false;
+	_MountYaw = 0.0;
+	_MountYawSpeed = 0.0;
 
 	_LastSentClientTick = 0;
 
@@ -959,6 +964,96 @@ void	CUserEntity::setOnMount()
 
 
 //-----------------------------------------------
+// smoothRun :
+// Between walk and run, the speed goes from one to the other in RunBlendTime. The walk and run animations are mixed
+// with the speed, so they follow. A run starts at the walk speed and reaches the run speed in RunStartTime.
+//-----------------------------------------------
+CVectorD CUserEntity::smoothRun(const CVectorD &velocity, double lastForwardSpeed)
+{
+	const double wanted = velocity.norm();
+	if(wanted <= 0.0 || _FrontVelocity <= 0.0f)
+		return velocity;
+
+	// A mount has its own speeds.
+	const bool onMount = isRiding() && !isSwimming();
+	const double walkSpeed = onMount ? getMountWalkVelocity() : walkVelocity();
+	const double runSpeed = onMount ? getMountRunVelocity() : runVelocity();
+	// Start of a move forward: from the walk speed.
+	if(lastForwardSpeed <= 0.0)
+	{
+		_ForwardStarting = true;
+		lastForwardSpeed = std::min(wanted, walkSpeed);
+	}
+
+	_ForwardSpeed = wanted;
+	const uint time = _ForwardStarting ? ClientCfg.RunStartTime : ClientCfg.RunBlendTime;
+	if(time != 0)
+	{
+		const double step = fabs(runSpeed - walkSpeed)*DT*1000.0/(double)time;
+		if(step > 0.0)
+			_ForwardSpeed = lastForwardSpeed + std::max(-step, std::min(step, wanted - lastForwardSpeed));
+	}
+	if(_ForwardSpeed == wanted)
+		_ForwardStarting = false;
+	return velocity*(_ForwardSpeed/wanted);
+}// smoothRun //
+
+//-----------------------------------------------
+// smoothMountTurn :
+// A mount does not change its direction at once: it turns along a curve, slowly at the start and at the end of the turn, and
+// 95% of the turn is done after MountTurnTime. The body follows the move (see CCharacterCL::onBigBend).
+//-----------------------------------------------
+CVectorD CUserEntity::smoothMountTurn(const CVectorD &velocity, const CCharacterCL *mount, bool lastTurning)
+{
+	const double speed = sqrt(velocity.x*velocity.x + velocity.y*velocity.y);
+	if(mount == nullptr || ClientCfg.MountTurnTime == 0 || _FrontVelocity <= 0.0f || speed <= 0.0 || UserControls.isInternalView())
+		return velocity;
+
+	// Start from the direction of the body.
+	if(!lastTurning)
+	{
+		_MountYaw = mount->bodyYaw();
+		_MountYawSpeed = 0.0;
+	}
+	_MountTurning = true;
+	_MountYaw = atan2(sin(_MountYaw), cos(_MountYaw));
+	const double wanted = atan2(velocity.y, velocity.x);
+	const double angle = -computeShortestAngle(_MountYaw, wanted);
+	// Critically damped spring, exact for any frame rate: 95% is done when rate*time is 4.744.
+	const double rate = 4744.0/(double)ClientCfg.MountTurnTime;
+	const double decay = exp(-rate*DT);
+	const double tmp = (_MountYawSpeed + rate*angle)*DT;
+	_MountYaw = wanted + (angle + tmp)*decay;
+	_MountYawSpeed = (_MountYawSpeed - rate*tmp)*decay;
+	return CVectorD(cos(_MountYaw)*speed, sin(_MountYaw)*speed, velocity.z);
+}// smoothMountTurn //
+
+//-----------------------------------------------
+// smoothMountStop :
+// A mount does not stop at once: without a move key it goes on straight ahead, slower and slower. From the run speed, it takes
+// MountStopTime. The walk and run animations are mixed with the speed, so they follow.
+//-----------------------------------------------
+CVectorD CUserEntity::smoothMountStop(const CVectorD &velocity, const CCharacterCL *mount, double lastForwardSpeed, bool lastTurning)
+{
+	if(mount == nullptr || ClientCfg.MountStopTime == 0 || lastForwardSpeed <= 0.0 || _FrontVelocity != 0.0f
+		|| !isRiding() || isSwimming() || isDead() || UserControls.isInternalView())
+		return velocity;
+
+	const double speed = lastForwardSpeed - getMountRunVelocity()*DT*1000.0/(double)ClientCfg.MountStopTime;
+	// Too slow for the walk animation: stop.
+	if(speed < 0.5*getMountWalkVelocity())
+		return velocity;
+
+	_ForwardSpeed = speed;
+	// Keep the direction of the move, also when the camera turns.
+	if(!lastTurning)
+		_MountYaw = mount->bodyYaw();
+	_MountYawSpeed = 0.0;
+	_MountTurning = true;
+	return CVectorD(cos(_MountYaw)*speed, sin(_MountYaw)*speed, 0.0);
+}// smoothMountStop //
+
+//-----------------------------------------------
 // getVelocity :
 // compute and return the entity velocity
 //-----------------------------------------------
@@ -1052,6 +1147,10 @@ void CUserEntity::applyMotion(CEntityCL *target)
 
 	bool lastHasMoved = _HasMoved;
 	_HasMoved = false;
+	const double lastForwardSpeed = _ForwardSpeed;
+	_ForwardSpeed = 0.0;
+	const bool lastMountTurning = _MountTurning;
+	_MountTurning = false;
 	// Remove Positions in stages
 	_Stages.removePosWithNoMode();
 	// Remove Positions in stages for the mount.
@@ -1249,7 +1348,9 @@ void CUserEntity::applyMotion(CEntityCL *target)
 	}
 	else
 	{
-		speed = getVelocity()*_SpeedFactor.getValue();
+		speed = smoothRun(getVelocity()*_SpeedFactor.getValue(), lastForwardSpeed);
+		speed = smoothMountTurn(speed, mount, lastMountTurning);
+		speed = smoothMountStop(speed, mount, lastForwardSpeed, lastMountTurning);
 		_SpeedFactor.addFactorValue(0.005f);
 	}
 	
@@ -1277,6 +1378,13 @@ void CUserEntity::applyMotion(CEntityCL *target)
 		double modif = (100.0f/(float)NetMngr.getMsPerTick());
 		clamp(modif, 0.0, 1.0);
 		speed *= modif;
+		// Speed for the next updatePos (see computeSpeed)
+		if(ClientCfg.SteadyUserSpeed)
+		{
+			_ControlledSpeed = CVectorD(speed.x, speed.y, 0.0).norm();
+			if(mount)
+				mount->_ControlledSpeed = _ControlledSpeed;
+		}
 		speed += pos();
 		sint64 x = (sint64)((sint32)(speed.x * 1000.0));
 		sint64 y = (sint64)((sint32)(speed.y * 1000.0));

@@ -615,12 +615,33 @@ protected:
 	const CAutomatonStateSheet					*_CurrentState;
 	/// The mode the entity should already be but still not the current one.
 	MBEHAV::EMode								_ModeWanted;
-	/// Number of frame remaining for the blend.
-	sint										_BlendRemaining;
+	/// Time remaining for the blend (in sec).
+	float										_BlendRemaining;
+	/// Time of the last frame the body turned towards the move (see onBigBend).
+	NLMISC::TTime								_LastBodyTurnTime;
+	/// Speed asked by the controls of the user for the next updatePos (m/s), negative if there is none.
+	double										_ControlledSpeed;
+	/// Last time (in s) this entity was faster than a strafe (see isRunningForward).
+	double										_LastRunTime;
+	/// Height of the last animation displayed, for the frames without an animation.
+	float										_LastAnimPosZ;
 	/// Automaton currently in use.
 	std::string									_OldAutomaton;
 	/// Rotation at the end of the last animation for the blend.
 	NLMISC::CQuat								_OldRotQuat;
+	/// Position of the last animation. Only for a rider, relative to the mount.
+	NLMISC::CVector								_OldLocalPos;
+	/// Height of the last animation at the start of the blend.
+	float										_OldAnimPosZ;
+	/// Is the display (and _OldRotQuat) relative to a mount ?
+	bool										_DisplayLocal;
+	bool										_OldRotLocal;
+	/// Only for a rider (see riderRunFactor) : last progress in the stride (0 to 1), is the mount running, does the rider slap
+	/// it in this stride, and time of the last slap.
+	double										_RiderStride;
+	bool										_RiderRunning;
+	bool										_RiderSlap;
+	NLMISC::TTime								_RiderLastSlap;
 	/// Scale for the skeleton according to the gabarit.
 	float										_CustomScalePos;
 	/// Next blink time
@@ -877,6 +898,52 @@ protected:
 
 	///
 	double computeSpeed();
+	/// Weight of the last animation in the blend, from 1 (blend begins) to 0 (no blend).
+	float blendOutWeight() const;
+
+	/// An animation that was still displayed when a blend was interrupted: it fades out with the ACTION one.
+	struct CFadingAnim
+	{
+		uint	Id;
+		double	Offset;
+		bool	Reversed;
+		/// Part of blendOutWeight()
+		float	Share;
+	};
+	/// The fading animations use the slots of the playlist after the ones of TAnimationType (8 slots in CChannelMixer).
+	enum { MaxFadingAnims = 5 };
+	/// All the animations displayed now become the ones to fade out, also in the middle of a blend.
+	void interruptBlend(const std::vector<CFadingAnim> &lastMoves);
+	/// Set the weights of the animations to fade out in the playlist.
+	void setFadingWeights(float blendOut);
+	/// Stop all the fading animations but the ACTION one.
+	void clearFadingAnims();
+	/// The current animations (walk and run) with their parts of the current move, to fade them out.
+	void getLastMoves(std::vector<CFadingAnim> &lastMoves) const;
+	/// Blend the animations displayed now with the new one (to call before the MOVE animation is set in the playlist).
+	void startBlend(const std::vector<CFadingAnim> &lastMoves);
+	/// Advance the blend, or without a blend keep the current animation as the one to fade out in the next blend.
+	void updateBlend(double timeStep);
+	/// Choose the run animation to mix with the walk (see runFactor).
+	void setBlendForwardAnim();
+	/// On a mount, the blend is only possible once the mount and the rider are linked: they blend together.
+	bool canBlend() const {return !isRiding() || !_Children.empty() || _Parent != CLFECOMMON::INVALID_SLOT;}
+	/// Is this entity moved by the controls of the user : the user on foot, or the mount of the user.
+	bool isMovedByUser() const;
+	/// Does the body turn while moving, without a stop : the user, the other players and the mounts they ride.
+	bool turnsWhileMoving() const;
+	/// Is this entity the mount of another player ?
+	bool isMountOfOtherPlayer() const;
+	/// Is this entity another player (or the mount of one) who runs : a strafe or a move backward is always slow.
+	bool isRunningForward() const;
+	/// The angle between the heading and the move, to choose the move. 0 when the move is known to be forward.
+	double moveAngle(double angle) const;
+	/// Is this entity the mount of the user, turning along a curve (see CUserEntity::smoothMountTurn) ?
+	bool isMountTurning() const;
+	/// Angle of the body, with the part already done of a turn on the spot.
+	double bodyYaw() const;
+	/// Part of the run animation for a rider : it slaps the mount, so only at the start of the run and once in a while.
+	double riderRunFactor(double mountRunFactor, double stride);
 	/**
 	 * Compute and return the speed factor to apply to the animation.
 	 * \param speedToDest : evaluted speed to destination.
@@ -969,6 +1036,10 @@ private:
 	uint32										_LHandInstIdx;
 	// Return 'true' if the animation should be played from the end to the start.
 	std::vector<bool>							_AnimReversed;
+	/// Animations to fade out, more than the ACTION one (see interruptBlend).
+	std::vector<CFadingAnim>					_FadingAnims;
+	/// Part of blendOutWeight() for the ACTION animation.
+	float										_ActionShare;
 	// Animation 'Offset' for each channel.
 	std::vector<double>							_AnimOffset;
 	// Animation 'State' for each channel.

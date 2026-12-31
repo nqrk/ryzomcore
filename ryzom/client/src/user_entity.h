@@ -304,6 +304,13 @@ public:
 	// get the velocity vector of the entity
 	NLMISC::CVector getVelocity() const;
 
+	/// Change the speed smoothly between walk and run, while moving forward.
+	NLMISC::CVectorD smoothRun(const NLMISC::CVectorD &velocity, double lastForwardSpeed);
+	/// Return the velocity to use for this frame on a mount: it turns along a curve towards the wanted direction.
+	NLMISC::CVectorD smoothMountTurn(const NLMISC::CVectorD &velocity, const CCharacterCL *mount, bool lastTurning);
+	/// Slow down the mount when the controls do not move it anymore (see ClientCfg.MountStopTime).
+	NLMISC::CVectorD smoothMountStop(const NLMISC::CVectorD &velocity, const CCharacterCL *mount, double lastForwardSpeed, bool lastTurning);
+
 	inline void setSpeedServerAdjust(float speed) {_SpeedFactor.addFactorValue(speed);}
 
 	/// Check if the mount is able to run, and force walking mode if not
@@ -477,6 +484,8 @@ public:
 	/// overriden beginCast method
 	virtual void beginCast(const MBEHAV::CBehaviour &behaviour) NL_OVERRIDE;
 
+	/// Is the mount of the user moving along a curve (see smoothMountTurn) ?
+	bool	mountTurning() const { return _MountTurning; }
 	/// Return the walk speed applicable when riding
 	float	getMountWalkVelocity() const { return _MountSpeeds.getWalkSpeed(); }
 
@@ -624,6 +633,14 @@ protected:
 	uint32						_MoveToMissionId;		 // Used for both mission option and mission ring
 	/// Time in MS when the User started beiing in collision with anything that avoid him to do an Action (and still is).
 	sint64						_MoveToColStartTime;
+	/// Speed of the last frame while the controls move the user forward (m/s), 0 if they do not (see smoothRun).
+	double						_ForwardSpeed;
+	/// True from the start of a move forward until the wanted speed is reached (see smoothRun).
+	bool						_ForwardStarting;
+	/// Does the mount move forward along a curve (see smoothMountTurn) : its direction (rad) and turn speed (rad/s).
+	bool						_MountTurning;
+	double						_MountYaw;
+	double						_MountYawSpeed;
 
 	NLMISC::TGameCycle			_LastSentClientTick;
 

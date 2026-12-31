@@ -296,8 +296,20 @@ CCharacterCL::CCharacterCL()
 	_HeadIdx = CEntityCL::BadIndex;
 	_FaceIdx = CEntityCL::BadIndex;
 
-	// No frame remaining forthe blend at the beginning.
-	_BlendRemaining = 0;
+	// No time remaining for the blend at the beginning.
+	_BlendRemaining = 0.f;
+	_ActionShare = 1.f;
+	_DisplayLocal = false;
+	_OldRotLocal = false;
+	_RiderStride = 0.0;
+	_RiderRunning = false;
+	_RiderSlap = false;
+	_RiderLastSlap = 0;
+	_LastBodyTurnTime = 0;
+	_ControlledSpeed = -1.0;
+	_LastRunTime = -1.0;
+	_LastAnimPosZ = 0.f;
+	_OldAnimPosZ = 0.f;
 
 	// Scale for the skeleton according to the gabarit. Default : 1
 	_CustomScalePos = 1.f;
@@ -2103,6 +2115,10 @@ double CCharacterCL::computeSpeed()
 		spd = 0.0;
 	else if(_LastFrameTime == 0.0)			// First frame
 		spd = 1.0;
+	// The user (or the mount) goes to a position made from this speed. The time left until the tick of that
+	// position goes from 1 to 0.9 sec during a tick, so the speed computed with it is up to 11% too high.
+	else if(_ControlledSpeed >= 0.001 && !_IsThereAMode && _Mode != MBEHAV::COMBAT_FLOAT)
+		spd = std::min(_ControlledSpeed, 1000.0);
 	else if(t < 0.0001)	// We should already be at destination.
 		spd = 1000.0;//-1.0;
 	else
@@ -2116,6 +2132,347 @@ double CCharacterCL::computeSpeed()
 	speed(spd);
 	return spd;
 }// computeSpeed //
+
+//-----------------------------------------------
+// blendOutWeight :
+// Weight of the last animation in the blend with the current one.
+//-----------------------------------------------
+float CCharacterCL::blendOutWeight() const
+{
+	const float blendTime = (float)ClientCfg.AnimBlendTime*0.001f;
+	if(_BlendRemaining <= 0.f || blendTime <= 0.f)
+		return 0.f;
+	// The blend time can be changed during a blend.
+	return std::min(_BlendRemaining/blendTime, 1.f);
+}// blendOutWeight //
+
+//-----------------------------------------------
+// interruptBlend :
+// A new animation starts, maybe during a blend. The animations displayed now keep their weights in the mix that fades out, so
+// nothing jumps. \param lastMoves : the current animations (walk and run), Share is their part of the current move.
+//-----------------------------------------------
+void CCharacterCL::interruptBlend(const std::vector<CFadingAnim> &lastMoves)
+{
+	const float blendOut = blendOutWeight();
+	_ActionShare *= blendOut;
+	for(uint i=0; i<_FadingAnims.size(); ++i)
+		_FadingAnims[i].Share *= blendOut;
+	for(uint i=0; i<lastMoves.size(); ++i)
+	{
+		_FadingAnims.push_back(lastMoves[i]);
+		_FadingAnims.back().Share *= 1.f-blendOut;
+	}
+
+	// Remove the least visible ones if there are too many of them.
+	while(_FadingAnims.size() > MaxFadingAnims)
+	{
+		uint least = 0;
+		for(uint i=1; i<_FadingAnims.size(); ++i)
+			if(_FadingAnims[i].Share < _FadingAnims[least].Share)
+				least = i;
+		_FadingAnims.erase(_FadingAnims.begin()+least);
+	}
+
+	// The sum of the parts is 1.
+	float sum = _ActionShare;
+	for(uint i=0; i<_FadingAnims.size(); ++i)
+		sum += _FadingAnims[i].Share;
+	if(sum <= 0.f)
+	{
+		_ActionShare = sum = 1.f;
+	}
+	_ActionShare /= sum;
+	for(uint i=0; i<MaxFadingAnims; ++i)
+	{
+		const uint8 slot = (uint8)(animTypeCount+i);
+		if(i < _FadingAnims.size())
+		{
+			_FadingAnims[i].Share /= sum;
+			_PlayList->setAnimation(slot, _FadingAnims[i].Id);
+			_PlayList->setSpeedFactor(slot, 1.f);
+			_PlayList->setWrapMode(slot, UPlayList::Clamp);
+		}
+		else
+			_PlayList->setAnimation(slot, UPlayList::empty);
+	}
+}// interruptBlend //
+
+//-----------------------------------------------
+// setFadingWeights :
+//-----------------------------------------------
+void CCharacterCL::setFadingWeights(float blendOut)
+{
+	_PlayList->setWeight(ACTION, blendOut*_ActionShare);
+	for(uint i=0; i<_FadingAnims.size(); ++i)
+		_PlayList->setWeight((uint8)(animTypeCount+i), blendOut*_FadingAnims[i].Share);
+}// setFadingWeights //
+
+//-----------------------------------------------
+// clearFadingAnims :
+//-----------------------------------------------
+void CCharacterCL::clearFadingAnims()
+{
+	for(uint i=0; i<_FadingAnims.size(); ++i)
+	{
+		_PlayList->setAnimation((uint8)(animTypeCount+i), UPlayList::empty);
+		_PlayList->setWeight((uint8)(animTypeCount+i), 0.0f);
+	}
+	_FadingAnims.clear();
+	_ActionShare = 1.f;
+}// clearFadingAnims //
+
+//-----------------------------------------------
+// getLastMoves :
+//-----------------------------------------------
+void CCharacterCL::getLastMoves(std::vector<CFadingAnim> &lastMoves) const
+{
+	if(_PlayList)
+	{
+		CFadingAnim last;
+		if(animIndex(MOVE) != CAnimation::UnknownAnim)
+		{
+			last.Id			= animId(MOVE);
+			last.Offset		= animOffset(MOVE);
+			last.Reversed	= _AnimReversed[MOVE];
+			last.Share		= (float)(1.0-runFactor());
+			if(last.Id != UPlayList::empty && last.Share > 0.f)
+				lastMoves.push_back(last);
+		}
+		if(runFactor() > 0.0 && animIndex(MOVE_BLEND_OUT) != CAnimation::UnknownAnim)
+		{
+			last.Id			= animId(MOVE_BLEND_OUT);
+			last.Offset		= animOffset(MOVE_BLEND_OUT);
+			last.Reversed	= _AnimReversed[MOVE_BLEND_OUT];
+			last.Share		= (float)runFactor();
+			if(last.Id != UPlayList::empty)
+				lastMoves.push_back(last);
+		}
+	}
+}// getLastMoves //
+
+//-----------------------------------------------
+// startBlend :
+//-----------------------------------------------
+void CCharacterCL::startBlend(const std::vector<CFadingAnim> &lastMoves)
+{
+	// Get the rotation of the last animation for the blend.
+	if(!_Skeleton.empty())
+	{
+		_OldRotQuat = _Skeleton.getRotQuat();
+		_OldLocalPos = _Skeleton.getPos();
+		_OldAnimPosZ = _LastAnimPosZ;
+		_OldRotLocal = _DisplayLocal;
+	}
+	// Nothing is left of the last blend.
+	if(_BlendRemaining <= 0.f)
+		clearFadingAnims();
+	interruptBlend(lastMoves);
+	// This frame is the first one of the blend.
+	_BlendRemaining = (float)ClientCfg.AnimBlendTime*0.001f - DT;
+	// Compute weight step.
+	float w = 1.f - blendOutWeight();
+	// Set Old Anims Weight.
+	setFadingWeights(1.f-w);
+	// Set New Anim Weight.
+	_PlayList->setWeight(MOVE, w);
+}// startBlend //
+
+//-----------------------------------------------
+// updateBlend :
+//-----------------------------------------------
+void CCharacterCL::updateBlend(double timeStep)
+{
+	if(!canBlend() || ClientCfg.AnimBlendTime == 0 || _BlendRemaining <= 0.f)
+	{
+		_BlendRemaining = 0.f;
+		clearFadingAnims();
+		_PlayList->setAnimation(ACTION, UPlayList::empty);
+		_PlayList->setWeight(ACTION, 0.0f);
+		// animState() resets it, but a blend that starts in this frame needs it.
+		const double lastRunFactor = runFactor();
+		if(runFactor() < 0.5 || (_CurrentAnimSet[MOVE_BLEND_OUT]==nullptr))
+		{
+			if(_CurrentAnimSet[MOVE])
+			{
+				_CurrentAnimSet[ACTION] = _CurrentAnimSet      [MOVE];
+				animState (ACTION, animState (MOVE));
+				animIndex (ACTION, animIndex (MOVE));			// This also call "animId" and set it.
+				animOffset(ACTION, animOffset(MOVE));
+			}
+			else
+			{
+				_CurrentAnimSet[ACTION] = nullptr;
+				animState (ACTION, CAnimationStateSheet::UnknownState);
+				animIndex (ACTION, CAnimation::UnknownAnim);	// This also call "animId" and set it.
+				animOffset(ACTION, 0.0);
+			}
+		}
+		else
+		{
+			_CurrentAnimSet[ACTION] = _CurrentAnimSet      [MOVE_BLEND_OUT];
+			animState (ACTION, animState (MOVE_BLEND_OUT));
+			animIndex (ACTION, animIndex (MOVE_BLEND_OUT));	// This also call "animId" and set it.
+			animOffset(ACTION, animOffset(MOVE_BLEND_OUT));
+		}
+		_AnimReversed[ACTION] = false;
+		runFactor(lastRunFactor);
+	}
+	else
+	{
+		double animLength = EAM->getAnimationLength(animId(ACTION));
+		// Check Anim length
+		if(animOffset(ACTION)+timeStep > animLength)
+			animOffset(ACTION, animLength);
+		else
+			animOffset(ACTION, animOffset(ACTION)+timeStep);
+		for(uint i=0; i<_FadingAnims.size(); ++i)
+			_FadingAnims[i].Offset = std::min(_FadingAnims[i].Offset+timeStep, (double)EAM->getAnimationLength(_FadingAnims[i].Id));
+		// Compute weight step.
+		float w = blendOutWeight();
+		// Set Old Anims Weight.
+		setFadingWeights(w);
+		// Set New Anim Weight.
+		_PlayList->setWeight(MOVE, 1.f-w);
+	}
+}// updateBlend //
+
+//-----------------------------------------------
+// setBlendForwardAnim :
+//-----------------------------------------------
+void CCharacterCL::setBlendForwardAnim()
+{
+	if(ClientCfg.BlendForward && (animState(MOVE) == CAnimationStateSheet::Walk))
+	{
+		_CurrentAnimSet[MOVE_BLEND_OUT] = _CurrentAnimSet[MOVE];
+		animState(MOVE_BLEND_OUT, CAnimationStateSheet::Run);
+		const CAnimationState *animationBlendState = _CurrentAnimSet[MOVE_BLEND_OUT]->getAnimationState(animState(MOVE_BLEND_OUT));
+		if(animationBlendState)
+		{
+			animIndex(MOVE_BLEND_OUT, animationBlendState->chooseAnim(_AnimJobSpecialisation, people(), getGender()));
+			_PlayList->setAnimation(MOVE_BLEND_OUT, animId(MOVE_BLEND_OUT));
+			_PlayList->setWeight(MOVE_BLEND_OUT, 1.0f);		// \todo GUIGUI : verify what is happening if animId is "empty".
+		}
+		else
+			nlwarning("setAnim:%d: animationBlendState is Null.", _Slot);
+	}
+}// setBlendForwardAnim //
+
+//-----------------------------------------------
+// isMovedByUser :
+//-----------------------------------------------
+bool CCharacterCL::isMovedByUser() const
+{
+	if(isUser())
+		return !isRiding();
+	if(isRiding())
+	{
+		for(TChildren::const_iterator it = _Children.begin(); it != _Children.end(); ++it)
+			if(*it && (*it)->isUser())
+				return true;
+	}
+	return false;
+}// isMovedByUser //
+
+//-----------------------------------------------
+// turnsWhileMoving :
+//-----------------------------------------------
+bool CCharacterCL::turnsWhileMoving() const
+{
+	if(isMovedByUser())
+		return true;
+	if(isPlayer())
+		return !isRiding();
+	if(isRiding())
+	{
+		for(TChildren::const_iterator it = _Children.begin(); it != _Children.end(); ++it)
+			if(*it && (*it)->isPlayer())
+				return true;
+	}
+	return false;
+}// turnsWhileMoving //
+
+//-----------------------------------------------
+// isMountOfOtherPlayer :
+//-----------------------------------------------
+bool CCharacterCL::isMountOfOtherPlayer() const
+{
+	return !isUser() && !isPlayer() && turnsWhileMoving() && !isMovedByUser();
+}// isMountOfOtherPlayer //
+
+//-----------------------------------------------
+// isRunningForward :
+// The heading and the positions of another player do not arrive together. In a run at 45 degrees (forward and left or right)
+// the angle between them is then sometimes the one of a strafe, but only the speed tells which move it is.
+//-----------------------------------------------
+bool CCharacterCL::isRunningForward() const
+{
+	return _LastRunTime >= 0.0 && TimeInSec - _LastRunTime < 0.2;
+}// isRunningForward //
+
+//-----------------------------------------------
+// moveAngle :
+//-----------------------------------------------
+double CCharacterCL::moveAngle(double angle) const
+{
+	// In a curve the front is already the wanted direction, but the mount moves forward.
+	if(isMountTurning() || isRunningForward())
+		return 0.0;
+	// A mount has no animation to strafe. 1.92 is the limit of a move backward (see onMove).
+	if(isMountOfOtherPlayer() && fabs(angle) <= 1.92)
+		return 0.0;
+	return angle;
+}// moveAngle //
+
+//-----------------------------------------------
+// isMountTurning :
+//-----------------------------------------------
+bool CCharacterCL::isMountTurning() const
+{
+	return !isUser() && isMovedByUser() && UserEntity->mountTurning();
+}// isMountTurning //
+
+//-----------------------------------------------
+// bodyYaw :
+//-----------------------------------------------
+double CCharacterCL::bodyYaw() const
+{
+	const double startAngle = atan2(dir().y, dir().x);
+	if(_CurrentState == nullptr || !_CurrentState->Rotation)
+		return startAngle;
+	const double animLength = EAM->getAnimationLength(animId(MOVE));
+	if(animLength <= 0.0)
+		return startAngle;
+	const double angToEnd = computeShortestAngle(startAngle, atan2(_DirEndAnim.y, _DirEndAnim.x));
+	return startAngle + angToEnd*std::min(animOffset(MOVE)/animLength, 1.0);
+}// bodyYaw //
+
+//-----------------------------------------------
+// riderRunFactor :
+// The run animation of a rider is a slap on the mount. It is played for one stride, when the mount starts to run and then
+// every RiderSlapTime. The rider has the walk animation the rest of the time.
+// \param mountRunFactor : part of the run in the move of the mount.
+// \param stride : progress of the mount in its stride (0 to 1).
+//-----------------------------------------------
+double CCharacterCL::riderRunFactor(double mountRunFactor, double stride)
+{
+	const bool newStride = stride < _RiderStride;
+	_RiderStride = stride;
+	const bool running = mountRunFactor >= 0.5 && ClientCfg.RiderSlapTime != 0;
+	// A slap already started goes on until the end of the stride.
+	if(newStride)
+	{
+		_RiderSlap = running && (!_RiderRunning || (T1 - _RiderLastSlap) >= (TTime)ClientCfg.RiderSlapTime);
+		_RiderRunning = running;
+		if(_RiderSlap)
+			_RiderLastSlap = T1;
+	}
+	if(!_RiderSlap)
+		return 0.0;
+	// In and out of the slap during the first and the last quarter of the stride.
+	double w = std::max(0.0, std::min(1.0, std::min(stride, 1.0-stride)*4.0));
+	w = w*w*(3.0-2.0*w);
+	return w*mountRunFactor;
+}// riderRunFactor //
 
 //-----------------------------------------------
 // computeSpeedFactor :
@@ -2411,6 +2768,7 @@ CCharacterCL::TOnMove CCharacterCL::onMove(const CAutomatonStateSheet &curAnimSt
 
 		// Compute Angle between the front and the first position.
 		double angToDest = computeShortestAngle(atan2(front().y, front().x), atan2(dirToFirstPos.y, dirToFirstPos.x));
+		angToDest = moveAngle(angToDest);
 		if(!_MaxLoop)
 		{
 			// Strafe Left
@@ -2488,26 +2846,37 @@ CCharacterCL::TOnBigBend CCharacterCL::onBigBend(const CAutomatonStateSheet &cur
 		{
 			dirToFirstPos = curAnimState.getMatrix()*dirToFirstPos;
 			double angToDest = computeShortestAngle(atan2(dir().y, dir().x), atan2(dirToFirstPos.y, dirToFirstPos.x));
+			// A player (on foot or on a mount) never stops to turn: the body turns while moving.
+			const bool stopToTurn = !turnsWhileMoving();
 			// Rotation to the left.
-			if(angToDest >= 1.5)
+			if(stopToTurn && angToDest >= 1.5)
 			{
 				dirEndA = dirToFirstPos;
 				return OnBendLeft;
 			}
 			// Rotation to the right.
-			if(angToDest <= -1.5)
+			if(stopToTurn && angToDest <= -1.5)
 			{
 				dirEndA = dirToFirstPos;
 				return OnBendRight;
 			}
-			// Smooth dir
-			if(fabs(angToDest) > 0.1)
-			{
-				double newAngle = atan2(dir().y, dir().x) + angToDest/2.0;
-				dir(CVector((float)cos(newAngle), (float)sin(newAngle), dir().z));
-			}
-			else
+			// Smooth dir, once per frame (this method can be called several times in a frame).
+			// In a curve the move itself is smooth: the body of the mount follows it.
+			if(ClientCfg.BodyTurnTime == 0 || isMountTurning())
 				dir(dirToFirstPos);
+			else if(_LastBodyTurnTime != T1)
+			{
+				_LastBodyTurnTime = T1;
+				// 95% of the angle is done after BodyTurnTime, whatever the frame rate is.
+				const double remaining = angToDest*exp(-3.0*DT*1000.0/(double)ClientCfg.BodyTurnTime);
+				if(fabs(remaining) > 0.005)
+				{
+					double newAngle = atan2(dir().y, dir().x) + angToDest - remaining;
+					dir(CVector((float)cos(newAngle), (float)sin(newAngle), dir().z));
+				}
+				else
+					dir(dirToFirstPos);
+			}
 		}
 	}
 	// No Bend
@@ -2527,6 +2896,7 @@ bool CCharacterCL::onBadHeading(const CAutomatonStateSheet &curAnimState)
 		{
 			// Compute the angle between the front and the next body direction.
 			double angToDest = computeShortestAngle(atan2(front().y, front().x), atan2(dirToFirstPos.y, dirToFirstPos.x));
+			angToDest = moveAngle(angToDest);
 			if(curAnimState.BadHeadingMin <= curAnimState.BadHeadingMax)
 			{
 				if((angToDest<curAnimState.BadHeadingMin) || (angToDest>curAnimState.BadHeadingMax))
@@ -2565,6 +2935,10 @@ ADD_METHOD(void CCharacterCL::setAnim(TAnimStateKey newKey, TAnimStateKey subKey
 	// Reset loop counter
 	if((newKey != animState(MOVE)) || (_OldAutomaton != _CurrentAutomaton))
 		_NbLoopAnim = 0;
+
+	// Backup the animations displayed now, to blend them with the new one.
+	std::vector<CFadingAnim> lastMoves;
+	getLastMoves(lastMoves);
 
 	// RESET THE CURRENT ANIMATION
 	_HideSkin = false;
@@ -2846,6 +3220,19 @@ KeyChosen:
 				 nlwarning("CH::setAnim: Char '%d': automaton '%s': state '%s': OnMinSpeed.NextStateKey '%s' is not valid.", _Slot, _CurrentAutomaton.c_str(), CAnimationState::getAnimationStateName (curAnimState.MoveState).c_str(), CAnimationState::getAnimationStateName (curAnimState.OnMinSpeed.NextStateKey).c_str());
 		}
 	}
+	// Skip a transition to a move if it has no animation: an empty animation cancels the blend with the last one. Skip the
+	// start of the walk too when the character is going to run: the last animation is blended with the run.
+	if(ClientCfg.BlendForward && curAnimState.Move && curAnimState.NextState != animState(MOVE)
+		&& curAnimState.NextState != CAnimationStateSheet::UnknownState)
+	{
+		static const TAnimStateId idleToWalk = CAnimationStateSheet::getAnimationStateId("idle_to_walk");
+		const CAnimationState *transition = _CurrentAnimSet[MOVE]->getAnimationState(animState(MOVE));
+		const bool noAnim = (transition == nullptr) || (transition->getNumAnimation() == 0);
+		const bool startOfRun = (isUser() || (isPlayer() && !isRiding())) && !isSwimming() && animState(MOVE) == idleToWalk
+			&& (speedToDest > 3.0 || (isUser() && UserEntity->running() && UserEntity->frontVelocity() > 0.0f));
+		if((noAnim || startOfRun) && animationStateKey(MOVE, curAnimState.NextState))
+			goto KeyChosen;
+	}
 	//// END LOOP /////
 
 
@@ -2959,44 +3346,21 @@ KeyChosen:
 			if(_PlayList)
 			{
 				// Blend the last animation and the new one.
-				if(ClientCfg.BlendFrameNumber && _BlendRemaining <= 0								// Blend On ?
-				&& animIndex(ACTION) != CAnimation::UnknownAnim										// Last Animation Valid ?
+				const float blendTime = (float)ClientCfg.AnimBlendTime*0.001f;
+				bool blend = false;
+				if(blendTime > DT																	// Blend On ?
+				&& !lastMoves.empty()																// Last Animation Valid ?
 				&& ((lastAnimStateId != animState(MOVE)) || (_OldAutomaton != _CurrentAutomaton)
 				   || (animState(MOVE) == CAnimationStateSheet::Emote))	// Last anim != or automaton != ?
-				&& !isRiding())											// No Blend on a mount. \todo GUIGUI trouver un meilleur moyen.
+				&& canBlend())
 				{
-					// Get the rotation of the last animation for the blend.
-					if(!_Skeleton.empty())
-						_OldRotQuat = _Skeleton.getRotQuat();
-					_BlendRemaining = ClientCfg.BlendFrameNumber;
-					// Set animation
-					_PlayList->setAnimation(ACTION, animId(ACTION));
-					// Compute weight step.
-					float w = 1.f/((float)(ClientCfg.BlendFrameNumber+1));
-					// Set Old Anim Weight.
-					_PlayList->setWeight(ACTION, 1.f-w);
-					// Set New Anim Weight.
-					_PlayList->setWeight(MOVE, w);
-					// Copy Reverse
-					_AnimReversed[ACTION] = _AnimReversed[MOVE];
+					blend = true;
+					startBlend(lastMoves);
 				}
 				// Set Animation.
 				_PlayList->setAnimation (MOVE, animId(MOVE));
 				// Blend between Walk and Run.
-				if(ClientCfg.BlendForward && (animState(MOVE) == CAnimationStateSheet::Walk))
-				{
-					_CurrentAnimSet[MOVE_BLEND_OUT] = _CurrentAnimSet[MOVE];
-					animState(MOVE_BLEND_OUT, CAnimationStateSheet::Run);
-					const CAnimationState *animationBlendState = _CurrentAnimSet[MOVE_BLEND_OUT]->getAnimationState(animState(MOVE_BLEND_OUT));
-					if(animationBlendState)
-					{
-						animIndex(MOVE_BLEND_OUT, animationBlendState->chooseAnim(_AnimJobSpecialisation, people(), getGender()));
-						_PlayList->setAnimation(MOVE_BLEND_OUT, animId(MOVE_BLEND_OUT));
-						_PlayList->setWeight(MOVE_BLEND_OUT, 1.0f);		// \todo GUIGUI : verify what is happening if animId is "empty".
-					}
-					else
-						nlwarning("setAnim:%d: animationBlendState is Null.", _Slot);
-				}
+				setBlendForwardAnim();
 
 				// Set children animation.
 				std::list<CEntityCL *>::iterator it = _Children.begin();
@@ -3007,6 +3371,8 @@ KeyChosen:
 						CCharacterCL *child = dynamic_cast<CCharacterCL *>(*it);
 						if(child)
 						{
+							std::vector<CFadingAnim> childLastMoves;
+							child->getLastMoves(childLastMoves);
 							// Set the Child as the parent.
 							child->computeAnimSet();
 							child->currentAutomaton() = _CurrentAutomaton;	// \todo GUIGUI : CA VA PAS MARCHER A CAUSE DU TYPE !!!
@@ -3018,17 +3384,12 @@ KeyChosen:
 							if(animStatePtr)
 							{
 								child->animIndex(MOVE, animStatePtr->chooseAnim(_AnimJobSpecialisation, people(), getGender(), angToDest));
+								// The rider and the mount blend at the same time.
+								if(blend && !childLastMoves.empty())
+									child->startBlend(childLastMoves);
 								child->playList()->setAnimation(MOVE, child->animId(MOVE));
+								child->setBlendForwardAnim();
 							}
-							// TEMP : \todo GUIGUI : Pour le moment on enlever le Blend sur les montures.
-							{
-								child->playList()->setAnimation(ACTION, UPlayList::empty);
-								child->currentAnimSet()[ACTION]       = child->currentAnimSet()[MOVE];
-								child->animState (ACTION, child->animState (MOVE));
-								child->animIndex (ACTION, child->animIndex (MOVE));
-								child->animOffset(ACTION, child->animOffset(MOVE));
-							}
-
 						}
 						else
 							nlwarning("CH:setAnim:%d: Child is not a 'CCharacterCL'.", _Slot);
@@ -3514,6 +3875,17 @@ ADD_METHOD(void CCharacterCL::updateAnimationState())
 		if(_CurrentState->BrkAtDest && dist2Dest() <= ClientCfg.DestThreshold)
 		{
 			_MaxLoop = false;
+			setAnim(CAnimationStateSheet::Idle);
+			return;
+		}
+
+		// A player moves while turning on the spot: do not wait for the end of the turn.
+		if(turnsWhileMoving() && _CurrentState->Rotation && dist2Dest() > ClientCfg.DestThreshold)
+		{
+			// Keep the part of the turn already done.
+			const double newAngle = bodyYaw();
+			dir(CVector((float)cos(newAngle), (float)sin(newAngle), 0.f));
+			// Idle chooses the right move at once.
 			setAnim(CAnimationStateSheet::Idle);
 			return;
 		}
@@ -6585,6 +6957,7 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 	_OldAutomaton = _CurrentAutomaton;
 	// Compute the Time Step.
 	double frameTimeRemaining = computeTimeStep(TimeInSec);
+	const double frameTime = frameTimeRemaining;
 	// Update the LodCharacter Animation.
 	if(_LodCharacterAnimEnabled)
 	{
@@ -6597,53 +6970,7 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 	if(_PlayList)
 	{
 		H_AUTO ( RZ_Client_Entity_CL_Update_Pos_Set_Play_List );
-		// \todo GUIGUI : do something better for the blend (mounts there).
-		if(isRiding() || ClientCfg.BlendFrameNumber == 0 || _BlendRemaining <= 0)
-		{
-			_BlendRemaining = 0;
-			_PlayList->setAnimation(ACTION, UPlayList::empty);
-			_PlayList->setWeight(ACTION, 0.0f);
-			if(runFactor() < 0.5 || (_CurrentAnimSet[MOVE_BLEND_OUT]==nullptr))
-			{
-				if(_CurrentAnimSet[MOVE])
-				{
-					_CurrentAnimSet[ACTION] = _CurrentAnimSet      [MOVE];
-					animState (ACTION, animState (MOVE));
-					animIndex (ACTION, animIndex (MOVE));			// This also call "animId" and set it.
-					animOffset(ACTION, animOffset(MOVE));
-				}
-				else
-				{
-					_CurrentAnimSet[ACTION] = nullptr;
-					animState (ACTION, CAnimationStateSheet::UnknownState);
-					animIndex (ACTION, CAnimation::UnknownAnim);	// This also call "animId" and set it.
-					animOffset(ACTION, 0.0);
-				}
-			}
-			else
-			{
-				_CurrentAnimSet[ACTION] = _CurrentAnimSet      [MOVE_BLEND_OUT];
-				animState (ACTION, animState (MOVE_BLEND_OUT));
-				animIndex (ACTION, animIndex (MOVE_BLEND_OUT));	// This also call "animId" and set it.
-				animOffset(ACTION, animOffset(MOVE_BLEND_OUT));
-			}
-			_AnimReversed[ACTION] = false;
-		}
-		else
-		{
-			double animLength = EAM->getAnimationLength(animId(ACTION));
-			// Check Anim length
-			if(animOffset(ACTION)+frameTimeRemaining > animLength)
-				animOffset(ACTION, animLength);
-			else
-				animOffset(ACTION, animOffset(ACTION)+frameTimeRemaining);
-			// Compute weight step.
-			float w = (float)_BlendRemaining/(float)(ClientCfg.BlendFrameNumber+1);
-			// Set Old Anim Weight.
-			_PlayList->setWeight(ACTION, w);
-			// Set New Anim Weight.
-			_PlayList->setWeight(MOVE, 1.f-w);
-		}
+		updateBlend(frameTimeRemaining);
 	}
 	uint antiFreezeCounter = 0;
 	// The first stage could not be applied (it waits for a mode).
@@ -6706,6 +7033,12 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		// Compute the average speed to the destination.
 		// double spd = 
 		computeSpeed();
+		// Another player: between the speed of a strafe (walk) and the one of a run. A mount goes backward at less than 1 m/s.
+		// 1000 is not a real speed.
+		const bool otherMount = isMountOfOtherPlayer();
+		if((otherMount || (isPlayer() && !isUser() && !isRiding())) && _Mode != MBEHAV::COMBAT_FLOAT && speed() < 1000.0
+			&& speed() > (otherMount || isSwimming() ? 2.0 : 0.5*(ClientCfg.Walk + ClientCfg.Run)))
+			_LastRunTime = TimeInSec;
 
 
 		bool stageReach = false;
@@ -6878,6 +7211,8 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		// Update the last Time.
 		_LastFrameTime += loopTimeStep;
 	}// while(frameTimeRemaining > 0) //
+	// Only valid for one update, the controls set it again while the user moves.
+	_ControlledSpeed = -1.0;
 
 	////////////////////////////////
 	// UPDATE THE ENTITY POSITION //
@@ -6922,6 +7257,24 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 						}
 						else
 							child->animOffset(MOVE, 0.0);
+						// The rider walks and runs as the mount.
+						const bool childRun = child->animIndex(MOVE_BLEND_OUT) != CAnimation::UnknownAnim && child->animState(MOVE) == CAnimationStateSheet::Walk;
+						double childRunFactor = childRun ? runFactor() : 0.0;
+						if(childRun)
+						{
+							const double childMoveLength = EAM->getAnimationLength(child->animId(MOVE));
+							const double childRunLength = EAM->getAnimationLength(child->animId(MOVE_BLEND_OUT));
+							child->animOffset(MOVE_BLEND_OUT, childMoveLength > 0.0 ? std::min(child->animOffset(MOVE)/childMoveLength, 1.0)*childRunLength : 0.0);
+							if(!isSwimming())
+							{
+								// The slap at its own speed: the animation can be longer than the stride, with nothing at the end.
+								child->animOffset(MOVE_BLEND_OUT, std::min(animOffset(MOVE_BLEND_OUT), childRunLength));
+								childRunFactor = child->riderRunFactor(runFactor(), animLength > 0.0 ? std::min(animOffset(MOVE)/animLength, 1.0) : 0.0);
+							}
+						}
+						child->runFactor(childRunFactor);
+						if(child->playList())
+							child->updateBlend(frameTime);
 						child->processFrame(currentTimeInMs);
 					}
 					child->pacsMove(pos());	// Move the child at the same position than the parent.
@@ -7155,8 +7508,13 @@ ADD_METHOD(void CCharacterCL::updateDisplay(CEntityCL *parent))
 		_PlayList->setTimeOrigin(MOVE,           TimeInSec-animOffsetMOV);
 		_PlayList->setTimeOrigin(ACTION,         TimeInSec-animOffsetACT);
 		_PlayList->setTimeOrigin(MOVE_BLEND_OUT, TimeInSec-animOffsetBLE);
+		for(uint i=0; i<_FadingAnims.size(); ++i)
+		{
+			const CFadingAnim &fading = _FadingAnims[i];
+			_PlayList->setTimeOrigin((uint8)(animTypeCount+i), TimeInSec-(fading.Reversed ? EAM->getAnimationLength(fading.Id)-fading.Offset : fading.Offset));
+		}
 		float weight;
-		if(_BlendRemaining)
+		if(_BlendRemaining > 0.f)
 			weight = _PlayList->getLocalWeight(MOVE, TimeInSec);
 		else
 			weight = 1.0f;
@@ -7339,6 +7697,10 @@ ADD_METHOD(void CCharacterCL::updateDisplay(CEntityCL *parent))
 			else
 				current.identity();
 
+			// The height of the body is not the same in all the animations: without a blend it jumps when the animation changes.
+			if(parent == nullptr && ClientCfg.AnimBlendTime && _BlendRemaining > 0.f && !_OldRotLocal)
+				currentAnimPos.z += (_OldAnimPosZ - currentAnimPos.z)*blendOutWeight();
+			_LastAnimPosZ = currentAnimPos.z;
 			// Convert the anim position in a world position.
 			currentAnimPos = (current*rot180)*currentAnimPos;
 
@@ -7347,14 +7709,21 @@ ADD_METHOD(void CCharacterCL::updateDisplay(CEntityCL *parent))
 
 
 			// Get the rotation for the current time in the animation (Rotation Null if animation has no rotation).
-			if(ClientCfg.BlendFrameNumber && _BlendRemaining > 0)
+			if(ClientCfg.AnimBlendTime && _BlendRemaining > 0.f)
 			{
-				CQuat tmpQuat;
-				_OldRotQuat.makeClosest(current.getRot());
-				tmpQuat = CQuat::slerp(current.getRot(), _OldRotQuat, ((float)_BlendRemaining/(float)(ClientCfg.BlendFrameNumber+1)));
-				current.setRot(tmpQuat);
+				// The last rotation is of no use if the character got on or off a mount since.
+				if(_OldRotLocal == (parent != nullptr))
+				{
+					CQuat tmpQuat;
+					_OldRotQuat.makeClosest(current.getRot());
+					tmpQuat = CQuat::slerp(current.getRot(), _OldRotQuat, blendOutWeight());
+					current.setRot(tmpQuat);
+					// The place on the saddle is not the same in all the animations.
+					if(parent != nullptr)
+						currentAnimPos += (_OldLocalPos - currentAnimPos)*blendOutWeight();
+				}
 				// 1 more frame played.
-				_BlendRemaining--;
+				_BlendRemaining = std::max(_BlendRemaining - DT, 0.f);
 			}
 
 
@@ -7373,6 +7742,7 @@ ADD_METHOD(void CCharacterCL::updateDisplay(CEntityCL *parent))
 			{
 				_Skeleton.setRotQuat(current.getRot());
 				_Skeleton.setPos(tmpPos);
+				_DisplayLocal = (parent != nullptr);
 			}
 			// Only Instances with no skeleton (objects).
 			else if(!_Instances.empty() && !_Instances[0].Current.empty())
@@ -7421,8 +7791,9 @@ ADD_METHOD(void CCharacterCL::updateDisplay(CEntityCL *parent))
 			if(!_Skeleton.empty())
 			{
 				_Skeleton.setRotQuat(current.getRot());
+				// At the height of the last animation, or the body is in the ground.
 				if(parent == nullptr)
-					_Skeleton.setPos(pos());
+					_Skeleton.setPos(pos() + CVectorD(0.0, 0.0, _LastAnimPosZ));
 //				else
 //					_Skeleton.setPos(currentAnimPos);
 			}
@@ -8559,7 +8930,7 @@ void CCharacterCL::readWrite(NLMISC::IStream &f)
 	f.serial(_CurrentAutomaton);
 //	const CAutomatonStateSheet					*_CurrentState;
 //	MBEHAV::EMode								_ModeWanted;
-//	sint										_BlendRemaining;
+//	float										_BlendRemaining;
 	f.serial(_OldAutomaton);
 	f.serial(_OldRotQuat);
 	f.serial(_CustomScalePos);

@@ -1166,6 +1166,70 @@ NLMISC_COMMAND(verboseAnimUser, "Enable/Disable the animation log for the user",
 	return true;
 }
 
+#if !FINAL_VERSION
+/// A setting of the movement or of the camera that /clientMove can change.
+struct CClientMoveSetting
+{
+	const char	*Name;
+	/// Name in client.cfg
+	const char	*Variable;
+	/// The variable : one of them is set
+	uint		*Number;
+	bool		*Switch;
+	uint		Max;
+	uint		Default;
+	const char	*Unit;
+};
+
+NLMISC_COMMAND(clientMove, "Tune the movement of the characters and the camera until the client is closed. No parameter: show the values", "[<setting> <value> | reset]")
+{
+	static const CClientMoveSetting settings[] =
+	{
+		{ "blend",	"AnimBlendTime",	&ClientCfg.AnimBlendTime, NULL, 2000, 150, "ms" },
+		{ "turn",	"BodyTurnTime",		&ClientCfg.BodyTurnTime, NULL, 2000, 250, "ms" },
+		{ "steady",	"SteadyUserSpeed",	NULL, &ClientCfg.SteadyUserSpeed, 1, 1, "" },
+		{ "run",		"RunBlendTime",		&ClientCfg.RunBlendTime, NULL, 2000, 100, "ms" },
+		{ "start",	"RunStartTime",		&ClientCfg.RunStartTime, NULL, 2000, 150, "ms" },
+		{ "mount",	"MountTurnTime",	&ClientCfg.MountTurnTime, NULL, 2000, 600, "ms" },
+		{ "stop",	"MountStopTime",	&ClientCfg.MountStopTime, NULL, 2000, 200, "ms" },
+		{ "slap",	"RiderSlapTime",	&ClientCfg.RiderSlapTime, NULL, 60000, 8000, "ms" },
+	};
+	const uint nbSettings = sizeof(settings)/sizeof(settings[0]);
+
+	const bool reset = (args.size() == 1 && args[0] == "reset");
+	if(!args.empty() && args.size() != 2 && !reset)
+		return false;
+
+	bool found = args.empty() || reset;
+	for(uint i=0; i<nbSettings; ++i)
+	{
+		const CClientMoveSetting &setting = settings[i];
+		uint value = setting.Default;
+		if(args.size() == 2)
+		{
+			if(args[0] != setting.Name)
+				continue;
+			if(!fromString(args[1], value) || value > setting.Max)
+				return false;
+			found = true;
+		}
+		if(!args.empty())
+		{
+			if(setting.Number)
+				*setting.Number = value;
+			else
+				*setting.Switch = (value != 0);
+		}
+		value = setting.Number ? *setting.Number : (*setting.Switch ? 1 : 0);
+		CInterfaceManager::getInstance()->displaySystemInfo(toString("clientMove %s: %u %s (%s, 0 to %u, default %u)",
+			setting.Name, value, setting.Unit, setting.Variable, setting.Max, setting.Default));
+	}
+	if(!found)
+		return false;
+	return true;
+}
+#endif // !FINAL_VERSION
+
 NLMISC_COMMAND(verboseDatabase, "Enable/Disable the log for the database", "")
 {
 	// Check parameters.

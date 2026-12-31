@@ -392,7 +392,22 @@ struct CClientConfig
 	// ANIMATION //
 	// With a bigger angle, rotation is animated.
 	double			AnimatedAngleThreshold;
-	uint			BlendFrameNumber;
+	/// Time to blend an animation with the next one, in ms (0 = no blend).
+	uint			AnimBlendTime;
+	/// Time for the body to turn towards the direction of the move, in ms (0 = at once).
+	uint			BodyTurnTime;
+	/// The speed of the user comes from the controls, not from the time left until the tick of the next stage.
+	bool			SteadyUserSpeed;
+	/// Time (in ms) for the user to go from the walk speed to the run speed, or back, while moving forward. 0 = at once.
+	uint			RunBlendTime;
+	/// Time (in ms) for the user to reach the run speed when a run starts, from the walk speed. 0 = at once.
+	uint			RunStartTime;
+	/// Time (in ms) for the mount of the user to do 95% of a turn, along a curve. 0 = at once, only the body turns in BodyTurnTime.
+	uint			MountTurnTime;
+	/// Time (in ms) for the mount of the user to stop from the run speed. 0 = at once.
+	uint			MountStopTime;
+	/// Time (in ms) between two slaps of a rider on a running mount. 0 = never.
+	uint			RiderSlapTime;
 
 
 

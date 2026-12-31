@@ -476,7 +476,14 @@ CClientConfig::CClientConfig()
 	// ANIMATION //
 	// With a bigger angle, rotation is animated.
 	AnimatedAngleThreshold	= 25.0;					//
-	BlendFrameNumber		= 5;					//
+	AnimBlendTime			= 150;					// ms
+	BodyTurnTime			= 250;					// ms
+	SteadyUserSpeed			= true;
+	RunBlendTime			= 100;					// ms
+	RunStartTime			= 150;					// ms
+	MountTurnTime			= 600;					// ms
+	MountStopTime			= 200;					// ms
+	RiderSlapTime			= 8000;					// ms
 	DestThreshold			= 0.01;					// Destination Threshold
 	PositionLimiterRadius	= 0.1;
 	SignificantDist			= 0.0001;				// Significant Distance
@@ -1215,8 +1222,22 @@ void CClientConfig::setValues()
 	// ANIMATION //
 	// AnimatedAngleThreshold
 	READ_DOUBLE_DEV(AnimatedAngleThreshold)
-	// BlendFrameNumber
-	READ_INT_DEV(BlendFrameNumber)
+	// AnimBlendTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(AnimBlendTime)
+	// BodyTurnTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(BodyTurnTime)
+	// SteadyUserSpeed (only a development build can change it: it is the same for all the players)
+	READ_BOOL_DEV(SteadyUserSpeed)
+	// RunBlendTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(RunBlendTime)
+	// RunStartTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(RunStartTime)
+	// MountTurnTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(MountTurnTime)
+	// MountStopTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(MountStopTime)
+	// RiderSlapTime (only a development build can change it: it is the same for all the players)
+	READ_INT_DEV(RiderSlapTime)
 	// DestThreshold
 	READ_DOUBLE_DEV(DestThreshold)
 	// PositionLimiterRadius
