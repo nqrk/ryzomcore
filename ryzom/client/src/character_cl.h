@@ -942,11 +942,13 @@ protected:
 	bool canBlend() const {return !isRiding() || !_Children.empty() || _Parent != CLFECOMMON::INVALID_SLOT;}
 	/// Is this entity moved by the controls of the user : the user on foot, or the mount of the user.
 	bool isMovedByUser() const;
-	/// Does the body turn while moving, without a stop : the user, the other players and the mounts they ride.
+	/// Does the body turn while moving, without a stop : the user, the other players, the mounts they ride, and a creature or a NPC that runs.
 	bool turnsWhileMoving() const;
 	/// Is this entity the mount of another player ?
 	bool isMountOfOtherPlayer() const;
-	/// Is this entity another player (or the mount of one) who runs : a strafe or a move backward is always slow.
+	/// Turn the body towards the front, smoothly (another character that attacks somebody who moves around it).
+	void turnBodyToFront();
+	/// Is this entity (not the user) running : a strafe or a move backward is always slow.
 	bool isRunningForward() const;
 	/// The angle between the heading and the move, to choose the move. 0 when the move is known to be forward.
 	double moveAngle(double angle) const;

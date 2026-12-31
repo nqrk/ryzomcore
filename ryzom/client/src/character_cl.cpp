@@ -2410,8 +2410,10 @@ bool CCharacterCL::turnsWhileMoving() const
 		for(TChildren::const_iterator it = _Children.begin(); it != _Children.end(); ++it)
 			if(*it && (*it)->isPlayer())
 				return true;
+		return false;
 	}
-	return false;
+	// A creature or a NPC only when it runs: it still stops to turn when it walks or stands.
+	return isRunningForward();
 }// turnsWhileMoving //
 
 //-----------------------------------------------
@@ -2419,13 +2421,14 @@ bool CCharacterCL::turnsWhileMoving() const
 //-----------------------------------------------
 bool CCharacterCL::isMountOfOtherPlayer() const
 {
-	return !isUser() && !isPlayer() && turnsWhileMoving() && !isMovedByUser();
+	return !isUser() && !isPlayer() && isRiding() && turnsWhileMoving() && !isMovedByUser();
 }// isMountOfOtherPlayer //
 
 //-----------------------------------------------
 // isRunningForward :
 // The heading and the positions of another player do not arrive together. In a run at 45 degrees (forward and left or right)
 // the angle between them is then sometimes the one of a strafe, but only the speed tells which move it is.
+// The same for a creature that charges: the server can move it 45 degrees left, then 45 degrees right.
 //-----------------------------------------------
 bool CCharacterCL::isRunningForward() const
 {
@@ -2445,6 +2448,27 @@ double CCharacterCL::moveAngle(double angle) const
 		return 0.0;
 	return angle;
 }// moveAngle //
+
+//-----------------------------------------------
+// turnBodyToFront :
+// Once per frame. 95% of the angle is done after BodyTurnTime, whatever the frame rate is.
+//-----------------------------------------------
+void CCharacterCL::turnBodyToFront()
+{
+	if(_LastBodyTurnTime == T1)
+		return;
+	_LastBodyTurnTime = T1;
+	const double startAngle = atan2(dir().y, dir().x);
+	const double angToFront = computeShortestAngle(startAngle, atan2(front().y, front().x));
+	const double remaining = angToFront*exp(-3.0*DT*1000.0/(double)ClientCfg.BodyTurnTime);
+	if(fabs(remaining) > 0.005)
+	{
+		const double newAngle = startAngle + angToFront - remaining;
+		dir(CVector((float)cos(newAngle), (float)sin(newAngle), 0.f));
+	}
+	else
+		dir(front());
+}// turnBodyToFront //
 
 //-----------------------------------------------
 // isMountTurning :
@@ -2667,8 +2691,8 @@ void CCharacterCL::endAnimTransition()
 
 		dir(dirEndAnim());
 	}
-	// Fit the current direction to the target when attacking.
-	if(_CurrentState->Attack)
+	// Fit the current direction to the target when attacking. The others are still turning to it (see turnBodyToFront).
+	if(_CurrentState->Attack && (isUser() || ClientCfg.BodyTurnTime == 0))
 	{
 		dir(front());
 	}
@@ -3857,8 +3881,16 @@ ADD_METHOD(void CCharacterCL::updateAnimationState())
 
 	// Get the Animation Length.
 	double animLength = EAM->getAnimationLength(animId(MOVE));
+	// The entity stays in place while it enters or leaves the combat mode, and during an attack. End this transition, or
+	// the last attack of a fight that is over, once the entity should already be moving, or it is drawn far behind its
+	// position and then slides to it (a creature that charges, or that leaves its prey for a player).
+	const bool lateForMove = !isUser() && !_CurrentState->Move
+		&& ((_Mode == MBEHAV::NORMAL && _CurrentState->NextMode == MBEHAV::COMBAT)
+			|| (_Mode == MBEHAV::COMBAT && _CurrentState->NextMode == MBEHAV::NORMAL)
+			|| (_Mode == MBEHAV::COMBAT && _ModeWanted == MBEHAV::NORMAL && _CurrentState->Attack))
+		&& _RunStartTimeNoPop != INVALID_TIME && TimeInSec >= _RunStartTimeNoPop;
 	// Check Anim length
-	if(animOffset(MOVE) >= animLength)
+	if(animOffset(MOVE) >= animLength || lateForMove)
 	{
 		// Choose the next animation.
 		endAnimTransition();
@@ -3975,7 +4007,11 @@ ADD_METHOD(void CCharacterCL::updateAnimationState())
 		// Adjust the direction to fit the front
 		if( !(isUser() && ClientCfg.AutomaticCamera==false) )
 		{
-			if(_CurrentState->AdjustOri)
+			// The heading of another character comes in steps of up to 30 degrees when somebody runs around it: the body follows
+			// smoothly, or it jumps at each one.
+			if(_CurrentState->AdjustOri && !isUser() && ClientCfg.BodyTurnTime > 0)
+				turnBodyToFront();
+			else if(_CurrentState->AdjustOri)
 			{
 				// Adjust before the half of the attack animation.
 				const double animL = animLength/2.0;
@@ -5240,7 +5276,8 @@ void CCharacterCL::applyBehaviour(const CBehaviourContext &bc)	// virtual
 				front( dirToTarget );
 			}
 			// dir() does not check the sheet's Turn flag as front() does: a placed object must not swing its mesh
-			if(_CanTurn)
+			// Another character turns smoothly during the attack (see turnBodyToFront): it does not jump to its target at the start.
+			if(_CanTurn && (isUser() || ClientCfg.BodyTurnTime == 0 || combatAnimState == CAnimationStateSheet::UnknownState))
 				dir( dirToTarget );
 		}
 
@@ -7262,10 +7299,14 @@ ADD_METHOD(void CCharacterCL::updatePos(const TTime &currentTimeInMs, CEntityCL 
 		// double spd = 
 		computeSpeed();
 		// Another player: between the speed of a strafe (walk) and the one of a run. A mount goes backward at less than 1 m/s.
-		// 1000 is not a real speed.
+		// 1000 is not a real speed. A creature or a NPC runs when its animation is more a run than a walk: its real speed depends on
+		// its size and on the server, it can be half of the one of its sheet.
 		const bool otherMount = isMountOfOtherPlayer();
 		if((otherMount || (isPlayer() && !isUser() && !isRiding())) && _Mode != MBEHAV::COMBAT_FLOAT && speed() < 1000.0
 			&& speed() > (otherMount || isSwimming() ? 2.0 : 0.5*(ClientCfg.Walk + ClientCfg.Run)))
+			_LastRunTime = TimeInSec;
+		else if(!isUser() && !isPlayer() && !isRiding() && _Mode != MBEHAV::COMBAT_FLOAT && _CurrentState != nullptr && _CurrentState->Move
+			&& runFactor() >= 0.5)
 			_LastRunTime = TimeInSec;
 
 
