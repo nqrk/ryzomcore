@@ -408,6 +408,12 @@ struct CClientConfig
 	uint			MountStopTime;
 	/// Time (in ms) between two slaps of a rider on a running mount. 0 = never.
 	uint			RiderSlapTime;
+	/// Time (in ms) for the third person camera to do 95% of a change of the ground height. 0 = follow the ground at once.
+	uint			CameraGroundTime;
+	/// Time (in ms) for the camera to do 95% of a zoom, or to go back after a wall. 0 = zoom with CameraAccel, back at once.
+	uint			CameraZoomTime;
+	/// Time (in ms) for the camera to do 95% of the way back behind the user. 0 = with CameraResetSpeed.
+	uint			CameraRecenterTime;
 
 
 

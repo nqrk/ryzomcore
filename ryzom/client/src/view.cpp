@@ -61,6 +61,16 @@ CView View;
 // METHODS //
 /////////////
 //-----------------------------------------------
+// smoothTo :
+// Go from a value to another one: 95% of the way in timeMs, at any frame rate.
+//-----------------------------------------------
+static float smoothTo(float current, float wanted, uint timeMs)
+{
+	const float remaining = (timeMs == 0) ? 0.0f : (current - wanted) * expf(-3.0f * DT * 1000.0f / (float)timeMs);
+	return (fabsf(remaining) < 0.001f) ? wanted : wanted + remaining;
+}// smoothTo //
+
+//-----------------------------------------------
 // CView :
 // Constructor.
 //-----------------------------------------------
@@ -76,6 +86,8 @@ CView::CView()
 	_MaxCameraHeight = 2.2f;
 	_MinCameraHeight = 1.0f;
 	_CollisionCameraDist = FLT_MAX;
+	_GroundOffset = 0.0f;
+	_LastViewPosZ = 0.0f;
 	_ThirPersonClusterSystem = nullptr;
 	_ForceFirstPersonView= false;
 	// For 3rd person camera collision
@@ -101,6 +113,15 @@ void CView::update()
 		// The distance and the height the camera goes to: the ones of the user, adapted to a mount
 		float wantedDistance = ClientCfg.CameraDistance * mountCameraDistanceFactor();
 		float wantedHeight = ClientCfg.CameraHeight + mountCameraHeightOffset();
+
+		// Smooth zoom
+		if(ClientCfg.CameraZoomTime != 0)
+		{
+			_CurrentCameraSpeed = 0.0f;
+			_CurrentCameraDist = smoothTo(_CurrentCameraDist, wantedDistance, ClientCfg.CameraZoomTime);
+			_CurrentCameraHeight = smoothTo(_CurrentCameraHeight, wantedHeight, ClientCfg.CameraZoomTime);
+			return;
+		}
 
 		////////////////////////////
 		// Update Camera Distance //
@@ -214,7 +235,7 @@ CVector CView::currentViewPos() const
 		if(UserEntity->viewMode() == CUserEntity::FirstPV || _ForceFirstPersonView)
 			return _ViewPos + CVector(0.0f, 0.0f, UserEntity->eyesHeight());
 		else
-			return _ViewPos + CVector(0.0f, 0.0f, _CurrentCameraHeight) - _View*minCamDist;
+			return _ViewPos + CVector(0.0f, 0.0f, _CurrentCameraHeight + _GroundOffset) - _View*minCamDist;
 	}
 }// currentViewPos //
 
@@ -259,7 +280,7 @@ CVector CView::currentCameraTarget() const
 		}
 		else
 		{
-			return _ViewPos + CVector(0.0f, 0.0f, _CurrentCameraHeight);
+			return _ViewPos + CVector(0.0f, 0.0f, _CurrentCameraHeight + _GroundOffset);
 		}
 	}
 }
@@ -399,7 +420,7 @@ void CView::getCamera3rdPersonSetupInternal(CVector &cameraStart, CVector &camer
 	}
 	else
 	{
-		cameraStart= _ViewPos + CVector(0.0f, 0.0f, _CurrentCameraHeight);
+		cameraStart= _ViewPos + CVector(0.0f, 0.0f, _CurrentCameraHeight + _GroundOffset);
 		// add the threshold, to avoid discontinuity at f=1, when col start
 		cameraEnd= cameraStart - _View*(_CurrentCameraDist+_CameraCollisionThreshold);
 	}
@@ -413,6 +434,28 @@ void CView::getCamera3rdPersonSetupInternal(CVector &cameraStart, CVector &camer
 }
 
 //-----------------------------------------------
+// updateGroundOffset :
+// The camera follows the changes of the ground height (steps, bumps) smoothly.
+//-----------------------------------------------
+void CView::updateGroundOffset()
+{
+	const float move = _ViewPos.z - _LastViewPosZ;
+	_LastViewPosZ = _ViewPos.z;
+
+	// Not in first person, not for a free camera, and not after a teleport
+	if(ClientCfg.CameraGroundTime == 0 || UserEntity->viewMode() == CUserEntity::FirstPV
+		|| UserControls.mode() == CUserControls::AIMode || fabsf(move) > 2.0f)
+	{
+		_GroundOffset = 0.0f;
+		return;
+	}
+
+	_GroundOffset = smoothTo(_GroundOffset - move, 0.0f, ClientCfg.CameraGroundTime);
+	// The camera stays near the character
+	clamp(_GroundOffset, -0.5f, 0.5f);
+}// updateGroundOffset //
+
+//-----------------------------------------------
 // updateCameraCollision :
 //-----------------------------------------------
 void CView::updateCameraCollision()
@@ -422,7 +465,10 @@ void CView::updateCameraCollision()
 	// the radius of the cylinder to test
 	const	float	colRadius= 0.4f;
 
+	updateGroundOffset();
+
 	// default
+	const float	oldCollisionDist= _CollisionCameraDist;
 	_CollisionCameraDist= FLT_MAX;
 	bool	oldForceFPV= _ForceFirstPersonView;
 	_ForceFirstPersonView= false;
@@ -474,6 +520,15 @@ void CView::updateCameraCollision()
 				// remove the threshold
 				_CollisionCameraDist-= _CameraCollisionThreshold;
 				clamp(_CollisionCameraDist, 0, _CurrentCameraDist);
+			}
+
+			// **** Nearer at once, to not see through the wall. Farther smoothly.
+			if(ClientCfg.CameraZoomTime != 0 && oldCollisionDist < _CollisionCameraDist)
+			{
+				const float	freeDist= min(_CollisionCameraDist, _CurrentCameraDist);
+				const float	smoothDist= smoothTo(oldCollisionDist, freeDist, ClientCfg.CameraZoomTime);
+				if(smoothDist < freeDist)
+					_CollisionCameraDist= smoothDist;
 			}
 
 			// **** Ensure the position in cluster system

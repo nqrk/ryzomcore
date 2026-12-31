@@ -988,8 +988,17 @@ void CUserControls::commonMove()
 			else if(_UserCameraDeltaYaw<-Pi)
 				_UserCameraDeltaYaw+= 2*float(Pi);
 
-			// reset over time
-			if(_UserCameraDeltaYaw<0)
+			// reset over time, slower at the end
+			if(ClientCfg.CameraRecenterTime != 0)
+			{
+				_UserCameraDeltaYaw*= expf(-3.0f*DT*1000.0f/(float)ClientCfg.CameraRecenterTime);
+				if(fabsf(_UserCameraDeltaYaw) < 0.002f)
+				{
+					_UserCameraDeltaYaw= 0;
+					_ResetSmoothCameraDeltaYaw= ResetCDYOff;
+				}
+			}
+			else if(_UserCameraDeltaYaw<0)
 			{
 				_UserCameraDeltaYaw+= DT*ClientCfg.CameraResetSpeed;
 				if(_UserCameraDeltaYaw>=0)

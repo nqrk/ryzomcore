@@ -72,6 +72,10 @@ protected:
 	CVector _RefinePos;
 	/// The cameraDist due to collision
 	float	_CollisionCameraDist;
+	/// Height added to the third person camera, to smooth the changes of the ground height
+	float	_GroundOffset;
+	/// _ViewPos.z of the last frame
+	float	_LastViewPosZ;
 	/// The Third person cluster system
 	NL3D::UInstanceGroup	*_ThirPersonClusterSystem;
 	/// Force Temporary FirstPersonView if too near a wall
@@ -155,6 +159,9 @@ protected:
 	// Move Forward or Backward
 	void increaseCameraDist();
 	void decreaseCameraDist();
+
+	/// Update _GroundOffset, once per frame
+	void	updateGroundOffset();
 
 	// get the input data for camera 3d person collision test
 	void getCamera3rdPersonSetupInternal(CVector &cameraStart, CVector &cameraEnd, CVector &cameraTestStart, float &testStartDecal) const;

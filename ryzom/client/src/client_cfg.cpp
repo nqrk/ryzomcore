@@ -484,6 +484,9 @@ CClientConfig::CClientConfig()
 	MountTurnTime			= 600;					// ms
 	MountStopTime			= 200;					// ms
 	RiderSlapTime			= 8000;					// ms
+	CameraGroundTime		= 150;					// ms
+	CameraZoomTime			= 300;					// ms
+	CameraRecenterTime		= 250;					// ms
 	DestThreshold			= 0.01;					// Destination Threshold
 	PositionLimiterRadius	= 0.1;
 	SignificantDist			= 0.0001;				// Significant Distance
@@ -1238,6 +1241,12 @@ void CClientConfig::setValues()
 	READ_INT_DEV(MountStopTime)
 	// RiderSlapTime (only a development build can change it: it is the same for all the players)
 	READ_INT_DEV(RiderSlapTime)
+	// CameraGroundTime
+	READ_INT_FV(CameraGroundTime)
+	// CameraZoomTime
+	READ_INT_FV(CameraZoomTime)
+	// CameraRecenterTime
+	READ_INT_FV(CameraRecenterTime)
 	// DestThreshold
 	READ_DOUBLE_DEV(DestThreshold)
 	// PositionLimiterRadius
